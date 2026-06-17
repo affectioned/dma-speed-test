@@ -229,10 +229,13 @@ void Engine::testThread(TestConfig cfg) {
     uint64_t windowBytes = 0;
     uint32_t windowFails = 0;
 
+    const double dropoutMBs = cfg.expectedMBs * (cfg.dropoutPercent / 100.0);
     {
-        char buf[160];
+        char buf[256];
         std::snprintf(buf, sizeof(buf),
-            "Test started: %u pages/batch (%u KiB), range 0x%llX..+0x%llX, %us",
+            "Test started: device=%s expected=%.0f MB/s drop<%.0f MB/s (%.0f%%)  "
+            "%u pages/batch (%u KiB), range 0x%llX..+0x%llX, %us",
+            cfg.deviceName.c_str(), cfg.expectedMBs, dropoutMBs, cfg.dropoutPercent,
             pages, pages * PAGE_SIZE / 1024,
             (unsigned long long)base, (unsigned long long)range,
             cfg.durationSeconds);
@@ -278,7 +281,7 @@ void Engine::testThread(TestConfig cfg) {
             m_state.minMBs       = (m_state.history.empty()) ? mbps : std::min(m_state.minMBs, mbps);
             m_state.averageMBs   = (m_state.bytesRead / 1.0e6) / std::max(elapsedSec, 1e-6);
 
-            if (mbps < cfg.dropoutMBs) m_state.dropouts++;
+            if (mbps < dropoutMBs) m_state.dropouts++;
 
             m_state.history.push_back({elapsedSec, mbps, windowFails});
             if (m_state.history.size() > HISTORY_MAX) {

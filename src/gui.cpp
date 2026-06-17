@@ -15,21 +15,51 @@
 
 namespace gui {
 
+struct DeviceProfile {
+    const char* name;
+    double      expectedMBs;
+    const char* connection;
+    const char* pcie;
+};
+
+// PCILeech / MemProcFS supported devices and their advertised speeds.
+// Order: fastest first; "Custom..." last for manual entry.
+static const DeviceProfile DEVICES[] = {
+    { "ZDMA",              1000.0, "Thunderbolt3", "PCIe gen2 x4"    },
+    { "GBOX",               220.0, "Thunderbolt3", "PCIe gen2 x1-x4" },
+    { "CaptainDMA M2 100T", 220.0, "USB-C",        "PCIe gen2 x1"    },
+    { "CaptainDMA 100T",    220.0, "USB-C",        "PCIe gen2 x1"    },
+    { "CaptainDMA 75T",     200.0, "USB-C",        "PCIe gen2 x1"    },
+    { "Enigma X1",          200.0, "USB-C",        "PCIe gen2 x1"    },
+    { "CaptainDMA M2",      190.0, "USB-C",        "PCIe gen2 x1-x4" },
+    { "CaptainDMA 4.1th",   190.0, "USB-C",        "PCIe gen2 x1"    },
+    { "LeetDMA",            190.0, "USB-C",        "PCIe gen2 x1"    },
+    { "AC701/FT601",        190.0, "USB3",         "PCIe gen2 x4"    },
+    { "Custom...",            0.0, "",             ""                },
+};
+static constexpr int DEVICE_COUNT = (int)(sizeof(DEVICES) / sizeof(DEVICES[0]));
+
 static dma::TestConfig g_cfg;
 static std::string     g_lastError;
+static int             g_deviceIdx   = 7;     // default: CaptainDMA 4.1th (190 MB/s)
+static float           g_customMBs   = 190.0f;
 
-static ImVec4 thresholdColor(double mbps) {
-    if (mbps >= 150.0) return ImVec4(0.30f, 0.85f, 0.40f, 1.0f); // great
-    if (mbps >= 100.0) return ImVec4(0.95f, 0.85f, 0.30f, 1.0f); // good
-    if (mbps >=  60.0) return ImVec4(0.95f, 0.60f, 0.25f, 1.0f); // ok
-    return ImVec4(0.95f, 0.30f, 0.30f, 1.0f);                    // bad
+// Threshold buckets are relative to the device's expected throughput.
+struct VerdictBucket { double pctMin; ImVec4 color; const char* label; };
+static const VerdictBucket VERDICTS[] = {
+    { 100.0, ImVec4(0.30f, 0.85f, 0.40f, 1.0f), "GREAT" },  // at/above spec
+    {  85.0, ImVec4(0.65f, 0.90f, 0.40f, 1.0f), "GOOD"  },  // within tolerance
+    {  60.0, ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "OK"    },  // degraded
+    {   0.0, ImVec4(0.95f, 0.30f, 0.30f, 1.0f), "BAD"   },  // broken
+};
+
+static const VerdictBucket& bucketFor(double mbps, double expected) {
+    double pct = (expected > 0.0) ? (mbps / expected) * 100.0 : 0.0;
+    for (auto& b : VERDICTS) if (pct >= b.pctMin) return b;
+    return VERDICTS[3];
 }
-static const char* thresholdLabel(double mbps) {
-    if (mbps >= 150.0) return "GREAT";
-    if (mbps >= 100.0) return "GOOD";
-    if (mbps >=  60.0) return "OK";
-    return "BAD";
-}
+static ImVec4       thresholdColor(double mbps, double expected) { return bucketFor(mbps, expected).color; }
+static const char*  thresholdLabel(double mbps, double expected) { return bucketFor(mbps, expected).label; }
 
 static void drawConnectionPanel(dma::Engine& eng) {
     ImGui::SeparatorText("Connection");
@@ -70,6 +100,31 @@ static void drawConnectionPanel(dma::Engine& eng) {
 static void drawConfigPanel(dma::Engine& eng) {
     ImGui::SeparatorText("Test Configuration");
 
+    // --- Device selector ---
+    if (ImGui::BeginCombo("Device", DEVICES[g_deviceIdx].name)) {
+        for (int i = 0; i < DEVICE_COUNT; ++i) {
+            bool sel = (i == g_deviceIdx);
+            if (ImGui::Selectable(DEVICES[i].name, sel)) g_deviceIdx = i;
+            if (sel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+
+    const DeviceProfile& dev = DEVICES[g_deviceIdx];
+    const bool isCustom = (dev.expectedMBs == 0.0);
+    if (isCustom) {
+        ImGui::SliderFloat("Expected (MB/s)", &g_customMBs, 50.0f, 2000.0f, "%.0f");
+        g_cfg.expectedMBs = (double)g_customMBs;
+        g_cfg.deviceName  = "Custom";
+    } else {
+        g_cfg.expectedMBs = dev.expectedMBs;
+        g_cfg.deviceName  = dev.name;
+        ImGui::TextDisabled("Rated: %.0f MB/s   %s   %s",
+                            dev.expectedMBs, dev.connection, dev.pcie);
+    }
+
+    ImGui::Spacing();
+
     int duration = (int)g_cfg.durationSeconds;
     ImGui::SliderInt("Duration (s)", &duration, 5, 600);
     g_cfg.durationSeconds = (uint32_t)duration;
@@ -81,9 +136,11 @@ static void drawConfigPanel(dma::Engine& eng) {
     ImGui::SameLine();
     ImGui::TextDisabled("(%u KiB / batch)", g_cfg.pagesPerBatch * 4);
 
-    float dropout = (float)g_cfg.dropoutMBs;
-    ImGui::SliderFloat("Drop-out threshold (MB/s)", &dropout, 10.0f, 200.0f, "%.0f");
-    g_cfg.dropoutMBs = (double)dropout;
+    float dropoutPct = (float)g_cfg.dropoutPercent;
+    ImGui::SliderFloat("Drop-out threshold (% of expected)", &dropoutPct, 10.0f, 95.0f, "%.0f%%");
+    g_cfg.dropoutPercent = (double)dropoutPct;
+    ImGui::SameLine();
+    ImGui::TextDisabled("(< %.0f MB/s)", g_cfg.expectedMBs * dropoutPct / 100.0);
 
     ImGui::Checkbox("Randomize physical addresses", &g_cfg.randomize);
 
@@ -114,7 +171,7 @@ static void drawConfigPanel(dma::Engine& eng) {
 static void drawLiveResults(const dma::TestSnapshot& snap, const dma::TestConfig& cfg) {
     ImGui::SeparatorText("Live Results");
 
-    ImVec4 col = thresholdColor(snap.currentMBs);
+    ImVec4 col = thresholdColor(snap.currentMBs, cfg.expectedMBs);
     char big[64];
     std::snprintf(big, sizeof(big), "%.1f MB/s", snap.currentMBs);
 
@@ -125,7 +182,10 @@ static void drawLiveResults(const dma::TestSnapshot& snap, const dma::TestConfig
     ImGui::PopStyleColor();
 
     ImGui::SameLine();
-    ImGui::TextColored(col, "  [%s]", thresholdLabel(snap.currentMBs));
+    double pct = (cfg.expectedMBs > 0.0) ? (snap.currentMBs / cfg.expectedMBs) * 100.0 : 0.0;
+    ImGui::TextColored(col, "  [%s]  %.0f%% of expected (%.0f MB/s)",
+                       thresholdLabel(snap.currentMBs, cfg.expectedMBs),
+                       pct, cfg.expectedMBs);
 
     float progress = 0.0f;
     if (cfg.durationSeconds > 0) {
@@ -156,7 +216,7 @@ static void drawLiveResults(const dma::TestSnapshot& snap, const dma::TestConfig
     ImGui::Columns(1);
 }
 
-static void drawHistoryPlot(const dma::TestSnapshot& snap) {
+static void drawHistoryPlot(const dma::TestSnapshot& snap, const dma::TestConfig& cfg) {
     ImGui::SeparatorText("MB/s history");
     if (snap.history.empty()) {
         ImGui::TextDisabled("(no samples yet)");
@@ -169,17 +229,21 @@ static void drawHistoryPlot(const dma::TestSnapshot& snap) {
         values.push_back((float)s.mbps);
         if ((float)s.mbps > vmax) vmax = (float)s.mbps;
     }
-    if (vmax < 100.0f) vmax = 100.0f;
-    char overlay[64];
-    std::snprintf(overlay, sizeof(overlay), "now %.1f / peak %.1f", snap.currentMBs, snap.peakMBs);
+    // Scale y-axis to ~120% of expected so the "rated" line sits at the
+    // visual ~85% mark - but expand if real readings exceed expected.
+    float scale = std::max(vmax, (float)cfg.expectedMBs) * 1.2f;
+    if (scale < 100.0f) scale = 100.0f;
+    char overlay[80];
+    std::snprintf(overlay, sizeof(overlay), "now %.1f  /  rated %.0f  /  peak %.1f",
+                  snap.currentMBs, cfg.expectedMBs, snap.peakMBs);
     ImGui::PlotLines("##mbs", values.data(), (int)values.size(), 0,
-                     overlay, 0.0f, vmax * 1.1f, ImVec2(-FLT_MIN, 120));
+                     overlay, 0.0f, scale, ImVec2(-FLT_MIN, 120));
 
-    // threshold reference lines drawn via overlay text
-    ImGui::TextColored(ImVec4(0.30f,0.85f,0.40f,1.0f), "Great >=150"); ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.95f,0.85f,0.30f,1.0f), "  Good >=100"); ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.95f,0.60f,0.25f,1.0f), "  OK >=60");    ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.95f,0.30f,0.30f,1.0f), "  Bad <60");
+    // Verdict scale legend (relative to device's expected throughput)
+    ImGui::TextColored(VERDICTS[0].color, "Great >=100%%"); ImGui::SameLine();
+    ImGui::TextColored(VERDICTS[1].color, "  Good >=85%%"); ImGui::SameLine();
+    ImGui::TextColored(VERDICTS[2].color, "  OK >=60%%");   ImGui::SameLine();
+    ImGui::TextColored(VERDICTS[3].color, "  Bad <60%%");
 }
 
 static void drawLog(const dma::TestSnapshot& snap) {
@@ -239,7 +303,7 @@ void draw(dma::Engine& engine, upd::Updater& updater) {
     auto snap = engine.snapshot();
     drawLiveResults(snap, g_cfg);
     ImGui::Spacing();
-    drawHistoryPlot(snap);
+    drawHistoryPlot(snap, g_cfg);
     ImGui::Spacing();
     drawLog(snap);
 

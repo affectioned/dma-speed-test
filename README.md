@@ -105,12 +105,38 @@ summary.
 
 ### Speed reference
 
-| MB/s  | Verdict | What it means                                         |
-| ----- | ------- | ----------------------------------------------------- |
-| `<60` | bad     | Replace USB cable, try a different USB3 port or slot. |
-| `≥60` | ok      | Usable, but not great.                                |
-| `≥100`| good    | Healthy throughput for most workloads.                |
-| `≥150`| great   | Hardware operating near peak.                         |
+Pick your board from the **Device** dropdown in the config panel — the
+test then judges throughput relative to that device's rated speed
+rather than against a fixed MB/s threshold (so a 1000 MB/s ZDMA and
+a 190 MB/s LeetDMA aren't held to the same bar).
+
+Supported devices and rated speeds (from PCILeech/MemProcFS):
+
+| Device              | Connection     | Rated   | PCIe            |
+| ------------------- | -------------- | ------- | --------------- |
+| ZDMA                | Thunderbolt 3  | 1000    | gen2 x4         |
+| GBOX                | Thunderbolt 3  |  220    | gen2 x1–x4      |
+| CaptainDMA M2 100T  | USB-C          |  220    | gen2 x1         |
+| CaptainDMA 100T     | USB-C          |  220    | gen2 x1         |
+| CaptainDMA 75T      | USB-C          |  200    | gen2 x1         |
+| Enigma X1           | USB-C          |  200    | gen2 x1         |
+| CaptainDMA M2       | USB-C          |  190    | gen2 x1–x4      |
+| CaptainDMA 4.1th    | USB-C          |  190    | gen2 x1         |
+| LeetDMA             | USB-C          |  190    | gen2 x1         |
+| AC701/FT601         | USB3           |  190    | gen2 x4         |
+| Custom…             | —              |  user-set | —             |
+
+Verdict buckets (percentage of the selected device's rated MB/s):
+
+| % of rated   | Verdict | What it means                                            |
+| ------------ | ------- | -------------------------------------------------------- |
+| `≥100%`      | great   | At or above spec.                                        |
+| `≥85%`       | good    | Within normal tolerance.                                 |
+| `≥60%`       | ok      | Degraded — usable, worth investigating.                  |
+| `<60%`       | bad     | Replace USB cable, try a different USB3 port or slot.    |
+
+The drop-out threshold (defaults to 60%) is also a percentage of the
+selected device, so per-board tuning is one slider, not two numbers.
 
 ---
 

@@ -37,7 +37,9 @@ struct TestConfig {
     uint64_t physBaseAddr     = 0x10000;
     uint64_t physRangeBytes   = 0x40000000ULL; // 1 GiB random window by default
     uint32_t durationSeconds  = 60;
-    double   dropoutMBs       = 60.0;   // anything below counts as a drop-out
+    double   expectedMBs      = 190.0;  // device's rated speed (used for verdict + drop-out)
+    double   dropoutPercent   = 60.0;   // window MB/s below this % of expected => drop-out
+    std::string deviceName    = "CaptainDMA 4.1th"; // for logging only
     bool     randomize        = true;
     bool     useScatter       = true;
 };
