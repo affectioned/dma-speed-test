@@ -2,9 +2,17 @@
 build/
 out/
 
-# Built binaries (kept out of source tree; produced by build.bat / build.sh)
+# Built binaries (produced by build.bat / build.sh / CI)
 /abbey-dma-test
 /abbey-dma-test.exe
+
+# MemProcFS runtime libs (downloaded by CMake or copied from build output)
+/leechcore.dll
+/leechcore.so
+/leechcore_ft601_driver_linux.so
+/FTD3XX.dll
+/FTD3XXWU.dll
+/vcruntime140.dll
 
 # Runtime state
 abbey-dma-test.log

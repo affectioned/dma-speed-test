@@ -1,0 +1,104 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags:     ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: windows-x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release -j
+
+      - name: Stage release directory
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --prefix dist/abbey-dma-test
+          Get-ChildItem -Recurse dist
+
+      - name: Zip release
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/abbey-dma-test/* `
+                           -DestinationPath abbey-dma-test-windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abbey-dma-test-windows-x64
+          path: abbey-dma-test-windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: linux-x64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install apt dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libglfw3-dev libgl1-mesa-dev \
+            libusb-1.0-0 libusb-1.0-0-dev
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Stage release directory
+        run: |
+          cmake --install build --config Release --prefix dist/abbey-dma-test
+          ls -la dist/abbey-dma-test
+
+      - name: Tar release
+        run: |
+          tar -czf abbey-dma-test-linux-x64.tar.gz -C dist abbey-dma-test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abbey-dma-test-linux-x64
+          path: abbey-dma-test-linux-x64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: find artifacts -type f -print
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            artifacts/abbey-dma-test-windows-x64/abbey-dma-test-windows-x64.zip
+            artifacts/abbey-dma-test-linux-x64/abbey-dma-test-linux-x64.tar.gz

@@ -1,37 +1,52 @@
 Abbey DMA Test
 ==============
 
-Run this tool from your RADAR (2nd) PC. Cross-platform (Windows + Debian/Ubuntu).
+Cross-platform DMA speed test for FPGA devices (FT601 USB3).
+Source-only repo: no binaries are checked in. Every build is
+either reproducible locally from source, or fetched as a
+GitHub Actions-built release artifact.
 
 ----------------------------------------------------------------------
-Windows
+Get a pre-built binary
 ----------------------------------------------------------------------
-1. (Optional) Install the VC 2015-2022 Redist x64 Package:
-     https://aka.ms/vs/17/release/vc_redist.x64.exe
+Download the latest release from the project's GitHub Releases page.
+Each release is built by GitHub Actions directly from the tagged
+commit, so the provenance is verifiable.
 
-2. To run:    abbey-dma-test.exe
+Archives:
+  abbey-dma-test-windows-x64.zip      (Windows, x64)
+  abbey-dma-test-linux-x64.tar.gz     (Linux, x64)
 
-3. To rebuild from source:
-     - Install Visual Studio 2022 with "Desktop development with C++"
-     - Run: build.bat
+Extract and run abbey-dma-test(.exe).
 
 ----------------------------------------------------------------------
-Debian / Ubuntu
+Build from source - Windows
 ----------------------------------------------------------------------
-1. Install dependencies:
-     sudo apt update
-     sudo apt install -y build-essential cmake pkg-config \
-                         libglfw3-dev libgl1-mesa-dev libusb-1.0-0
+Requirements:
+  - Visual Studio 2022 with "Desktop development with C++"
+  - CMake 3.18+
 
-2. Build:
-     ./build.sh
+Then:
+  build.bat
 
-3. Grant access to the FPGA USB device. Either:
-     a) Run as root:  sudo ./abbey-dma-test
-     b) Add a udev rule for the FT601 (VID:PID 0403:601F). Example:
-          echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="601f", MODE="0666"' \
-              | sudo tee /etc/udev/rules.d/60-ftdi-ft601.rules
-          sudo udevadm control --reload && sudo udevadm trigger
+(MemProcFS is downloaded automatically by CMake at configure time.)
+
+----------------------------------------------------------------------
+Build from source - Debian / Ubuntu
+----------------------------------------------------------------------
+Requirements (apt):
+  sudo apt update
+  sudo apt install -y build-essential cmake pkg-config \
+                      libglfw3-dev libgl1-mesa-dev libusb-1.0-0
+
+Then:
+  ./build.sh
+
+Grant FPGA USB device access. Either run with sudo, or add a udev
+rule for the FT601 (VID:PID 0403:601F):
+  echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="601f", MODE="0666"' \
+      | sudo tee /etc/udev/rules.d/60-ftdi-ft601.rules
+  sudo udevadm control --reload && sudo udevadm trigger
 
 ----------------------------------------------------------------------
 Usage
@@ -40,8 +55,8 @@ Usage
 - Configure duration / pages-per-batch / drop-out threshold.
 - Click "Start Test" to begin.
 
-A log file 'abbey-dma-test.log' is written next to the binary with
-every connection, session, and per-test summary line (UTC timestamps).
+A log file 'abbey-dma-test.log' is written next to the binary, with
+UTC timestamps for every connect, session start, and per-test summary.
 
 Speed reference
 ---------------
@@ -49,4 +64,8 @@ Speed reference
   >= 100     : GOOD
   >= 150     : GREAT
 
-Built against MemProcFS v5.17 (vmm 5.17.8, leechcore matching).
+Pinned dependency
+-----------------
+MemProcFS v5.17 (vmm 5.17.8). Override the version by passing
+  -DMEMPROCFS_VERSION=... -DMEMPROCFS_LINUX_BUILD=... -DMEMPROCFS_LINUX_DATE=...
+to cmake at configure time.

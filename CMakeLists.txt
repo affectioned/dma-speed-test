@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)  # file(ARCHIVE_EXTRACT)
 project(abbey-dma-test LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -9,15 +9,40 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-# --- Paths --------------------------------------------------------------------
-set(ROOT       "${CMAKE_CURRENT_SOURCE_DIR}")
-set(IMGUI_DIR  "${ROOT}/third_party/imgui")
-set(MEMPROCFS_INC  "${ROOT}/third_party/memprocfs/include")
-set(MEMPROCFS_LIB_WIN   "${ROOT}/third_party/memprocfs/lib")
-set(MEMPROCFS_LIB_LINUX "${ROOT}/third_party/memprocfs/lib-linux")
+set(ROOT      "${CMAKE_CURRENT_SOURCE_DIR}")
+set(IMGUI_DIR "${ROOT}/third_party/imgui")
+
+# --- MemProcFS: download release binaries at configure time -------------------
+# Override either of these to bump the pinned MemProcFS release.
+set(MEMPROCFS_VERSION       "5.17"      CACHE STRING "MemProcFS major.minor (release tag)")
+set(MEMPROCFS_LINUX_BUILD   "5.17.8"    CACHE STRING "MemProcFS Linux full version")
+set(MEMPROCFS_LINUX_DATE    "20260611"  CACHE STRING "MemProcFS Linux build date")
+
+set(_mp_base "https://github.com/ufrisk/MemProcFS/releases/download/v${MEMPROCFS_VERSION}")
+set(MEMPROCFS_DIR "${CMAKE_BINARY_DIR}/_memprocfs")
+
+if(NOT EXISTS "${MEMPROCFS_DIR}/.fetched")
+    if(WIN32)
+        set(_mp_url "${_mp_base}/MemProcFS_files_and_binaries-win_x64-latest.zip")
+        set(_mp_archive "${CMAKE_BINARY_DIR}/_memprocfs.zip")
+    else()
+        set(_mp_url "${_mp_base}/MemProcFS_files_and_binaries_v${MEMPROCFS_LINUX_BUILD}-linux_x64-${MEMPROCFS_LINUX_DATE}.tar.gz")
+        set(_mp_archive "${CMAKE_BINARY_DIR}/_memprocfs.tar.gz")
+    endif()
+    message(STATUS "Downloading MemProcFS v${MEMPROCFS_VERSION}: ${_mp_url}")
+    file(MAKE_DIRECTORY "${MEMPROCFS_DIR}")
+    file(DOWNLOAD "${_mp_url}" "${_mp_archive}" SHOW_PROGRESS TLS_VERIFY ON
+         STATUS _mp_status)
+    list(GET _mp_status 0 _mp_status_code)
+    if(NOT _mp_status_code EQUAL 0)
+        message(FATAL_ERROR "MemProcFS download failed: ${_mp_status}")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${_mp_archive}" DESTINATION "${MEMPROCFS_DIR}")
+    file(REMOVE "${_mp_archive}")
+    file(TOUCH "${MEMPROCFS_DIR}/.fetched")
+endif()
 
 # --- GLFW ---------------------------------------------------------------------
-# Prefer the system package on Linux; fall back to FetchContent (handy on Win).
 find_package(glfw3 3.3 QUIET)
 if(NOT glfw3_FOUND)
     message(STATUS "glfw3 not found via find_package; fetching from source.")
@@ -52,59 +77,69 @@ add_executable(abbey-dma-test WIN32
     "${ROOT}/src/main.cpp"
     "${ROOT}/src/dma.cpp"
     "${ROOT}/src/gui.cpp")
-# WIN32 above marks this as a /SUBSYSTEM:WINDOWS app on MSVC. Harmless on Linux.
 
 target_include_directories(abbey-dma-test PRIVATE
     "${ROOT}/src"
-    "${MEMPROCFS_INC}")
+    "${MEMPROCFS_DIR}")
 
 target_link_libraries(abbey-dma-test PRIVATE imgui)
 
 if(WIN32)
     target_compile_definitions(abbey-dma-test PRIVATE
         NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-    # /SUBSYSTEM:WINDOWS hides the console; /ENTRY:mainCRTStartup keeps `int main()`.
     if(MSVC)
         target_link_options(abbey-dma-test PRIVATE
             "/SUBSYSTEM:WINDOWS" "/ENTRY:mainCRTStartup")
     endif()
-    target_link_libraries(abbey-dma-test PRIVATE
-        "${MEMPROCFS_LIB_WIN}/leechcore.lib")
+    target_link_libraries(abbey-dma-test PRIVATE "${MEMPROCFS_DIR}/leechcore.lib")
 else()
     target_compile_definitions(abbey-dma-test PRIVATE LINUX)
     target_compile_options(abbey-dma-test PRIVATE -Wno-write-strings)
-    # leechcore.so sits next to the binary - tell the linker so via RPATH=$ORIGIN.
     set_target_properties(abbey-dma-test PROPERTIES
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN")
-    # MemProcFS ships the library as "leechcore.so" (not "libleechcore.so"), so
-    # use gcc/ld's `-l:filename` form to embed the literal filename in NEEDED.
-    target_link_directories(abbey-dma-test PRIVATE "${MEMPROCFS_LIB_LINUX}")
+    target_link_directories(abbey-dma-test PRIVATE "${MEMPROCFS_DIR}")
     target_link_libraries(abbey-dma-test PRIVATE
-        "-l:leechcore.so"
-        ${CMAKE_DL_LIBS} pthread)
+        "-l:leechcore.so" ${CMAKE_DL_LIBS} pthread)
 endif()
 
 # --- Post-build: stage runtime libs next to the exe ---------------------------
 if(WIN32)
-    set(_RUNTIME_DLLS
-        "${ROOT}/leechcore.dll"
-        "${ROOT}/FTD3XX.dll"
-        "${ROOT}/FTD3XXWU.dll"
-        "${ROOT}/vcruntime140.dll")
-    foreach(_dll ${_RUNTIME_DLLS})
-        if(EXISTS "${_dll}")
+    set(_runtime_dlls leechcore.dll FTD3XX.dll FTD3XXWU.dll vcruntime140.dll)
+    foreach(_dll ${_runtime_dlls})
+        if(EXISTS "${MEMPROCFS_DIR}/${_dll}")
             add_custom_command(TARGET abbey-dma-test POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${_dll}" "$<TARGET_FILE_DIR:abbey-dma-test>")
+                        "${MEMPROCFS_DIR}/${_dll}"
+                        "$<TARGET_FILE_DIR:abbey-dma-test>")
         endif()
     endforeach()
 else()
-    add_custom_command(TARGET abbey-dma-test POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${MEMPROCFS_LIB_LINUX}/leechcore.so"
-                "$<TARGET_FILE_DIR:abbey-dma-test>/leechcore.so"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${MEMPROCFS_LIB_LINUX}/leechcore_ft601_driver_linux.so"
-                "$<TARGET_FILE_DIR:abbey-dma-test>/leechcore_ft601_driver_linux.so")
+    set(_runtime_sos leechcore.so leechcore_ft601_driver_linux.so)
+    foreach(_so ${_runtime_sos})
+        if(EXISTS "${MEMPROCFS_DIR}/${_so}")
+            add_custom_command(TARGET abbey-dma-test POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${MEMPROCFS_DIR}/${_so}"
+                        "$<TARGET_FILE_DIR:abbey-dma-test>/${_so}")
+        endif()
+    endforeach()
 endif()
+
+# --- Install target (used by CI to package release artifacts) -----------------
+include(GNUInstallDirs)
+install(TARGETS abbey-dma-test RUNTIME DESTINATION .)
+if(WIN32)
+    foreach(_dll ${_runtime_dlls})
+        if(EXISTS "${MEMPROCFS_DIR}/${_dll}")
+            install(FILES "${MEMPROCFS_DIR}/${_dll}" DESTINATION .)
+        endif()
+    endforeach()
+else()
+    foreach(_so ${_runtime_sos})
+        if(EXISTS "${MEMPROCFS_DIR}/${_so}")
+            install(FILES "${MEMPROCFS_DIR}/${_so}" DESTINATION .)
+        endif()
+    endforeach()
+endif()
+install(FILES "${ROOT}/README.txt" DESTINATION .)
