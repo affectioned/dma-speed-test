@@ -6,10 +6,11 @@ cd "$(dirname "$0")"
 
 # Required packages on Debian/Ubuntu:
 #   sudo apt update
-#   sudo apt install -y build-essential cmake pkg-config \
-#                       libglfw3-dev libgl1-mesa-dev libusb-1.0-0
+#   sudo apt install -y build-essential cmake pkg-config libglfw3-dev curl
 #
-# libleechcore.so requires libusb-1.0 at runtime for the FT601 USB3 chip.
+# (libgl1-mesa-dev is pulled in transitively by libglfw3-dev. libusb-1.0
+# is required at *runtime* by libleechcore.so for the FT601 USB3 chip
+# and is preinstalled on every Debian/Ubuntu Desktop install.)
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"

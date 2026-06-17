@@ -67,13 +67,17 @@ downloaded automatically at configure time.
 
 ### Debian / Ubuntu
 
-Install dependencies:
+Install dependencies (most are preinstalled on every recent
+Debian/Ubuntu — typically only `libglfw3-dev` is actually missing):
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake pkg-config \
-                    libglfw3-dev libgl1-mesa-dev libusb-1.0-0
+sudo apt install -y build-essential cmake pkg-config libglfw3-dev curl
 ```
+
+`libgl1-mesa-dev` is pulled in transitively by `libglfw3-dev`.
+`libusb-1.0-0` is required at runtime by the MemProcFS FT601 driver
+and ships with every Desktop install.
 
 Build:
 
