@@ -1,7 +1,12 @@
 #include "gui.h"
 #include "dma.h"
+#include "updater.h"
 
 #include "imgui.h"
+
+#ifndef DMA_SPEED_TEST_VERSION
+  #define DMA_SPEED_TEST_VERSION "dev"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -185,7 +190,37 @@ static void drawLog(const dma::TestSnapshot& snap) {
     ImGui::EndChild();
 }
 
-void draw(dma::Engine& engine) {
+static void drawUpdateBanner(upd::Updater& updater) {
+    auto u = updater.snapshot();
+    if (u.state != upd::State::UpdateAvailable || u.dismissed) return;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.25f, 0.18f, 0.05f, 1.0f));
+    ImGui::BeginChild("update_banner", ImVec2(0, 36), true,
+                      ImGuiWindowFlags_NoScrollbar);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImVec4(0.98f, 0.85f, 0.35f, 1.0f),
+                       "Update available:  %s  -->  %s",
+                       u.currentVersion.c_str(), u.latestVersion.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open release page")) {
+        upd::openUrl(u.releaseUrl);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Dismiss")) {
+        updater.dismiss();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+}
+
+static void drawFooter() {
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextDisabled("dma-speed-test  %s", DMA_SPEED_TEST_VERSION);
+}
+
+void draw(dma::Engine& engine, upd::Updater& updater) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -193,6 +228,8 @@ void draw(dma::Engine& engine) {
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                  ImGuiWindowFlags_NoMove     | ImGuiWindowFlags_NoCollapse |
                  ImGuiWindowFlags_NoBringToFrontOnFocus);
+
+    drawUpdateBanner(updater);
 
     drawConnectionPanel(engine);
     ImGui::Spacing();
@@ -205,6 +242,8 @@ void draw(dma::Engine& engine) {
     drawHistoryPlot(snap);
     ImGui::Spacing();
     drawLog(snap);
+
+    drawFooter();
 
     ImGui::End();
 }

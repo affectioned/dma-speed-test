@@ -12,6 +12,7 @@
 
 #include "dma.h"
 #include "gui.h"
+#include "updater.h"
 
 static void glfw_error_cb(int code, const char* desc) {
     std::fprintf(stderr, "GLFW error %d: %s\n", code, desc);
@@ -79,7 +80,9 @@ int main(int, char**) {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330 core");
 
-    dma::Engine engine;
+    dma::Engine  engine;
+    upd::Updater updater;
+    updater.start();
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -88,7 +91,7 @@ int main(int, char**) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        gui::draw(engine);
+        gui::draw(engine, updater);
 
         ImGui::Render();
         int display_w, display_h;

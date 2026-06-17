@@ -12,6 +12,24 @@ endif()
 set(ROOT      "${CMAKE_CURRENT_SOURCE_DIR}")
 set(IMGUI_DIR "${ROOT}/third_party/imgui")
 
+# --- Version + repo slug (embedded into the binary) ---------------------------
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+        WORKING_DIRECTORY "${ROOT}"
+        OUTPUT_VARIABLE DMA_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
+if(NOT DMA_VERSION)
+    set(DMA_VERSION "dev")
+endif()
+message(STATUS "Embedded version: ${DMA_VERSION}")
+
+set(DMA_SPEED_TEST_REPO "affectioned/dma-speed-test"
+    CACHE STRING "GitHub repo slug used by the in-app updater (OWNER/REPO)")
+
 # --- MemProcFS: download release binaries at configure time -------------------
 # Override either of these to bump the pinned MemProcFS release.
 set(MEMPROCFS_VERSION       "5.17"      CACHE STRING "MemProcFS major.minor (release tag)")
@@ -76,11 +94,16 @@ target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 add_executable(dma-speed-test WIN32
     "${ROOT}/src/main.cpp"
     "${ROOT}/src/dma.cpp"
-    "${ROOT}/src/gui.cpp")
+    "${ROOT}/src/gui.cpp"
+    "${ROOT}/src/updater.cpp")
 
 target_include_directories(dma-speed-test PRIVATE
     "${ROOT}/src"
     "${MEMPROCFS_DIR}")
+
+target_compile_definitions(dma-speed-test PRIVATE
+    DMA_SPEED_TEST_VERSION="${DMA_VERSION}"
+    DMA_SPEED_TEST_REPO="${DMA_SPEED_TEST_REPO}")
 
 target_link_libraries(dma-speed-test PRIVATE imgui)
 
