@@ -1,0 +1,25 @@
+# Build output
+build/
+out/
+
+# Built binaries (kept out of source tree; produced by build.bat / build.sh)
+/abbey-dma-test
+/abbey-dma-test.exe
+
+# Runtime state
+abbey-dma-test.log
+abbey-dma-test.ini
+imgui.ini
+
+# IDE / editor
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# CMake user files
+CMakeUserPresets.json
