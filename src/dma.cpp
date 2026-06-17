@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -33,8 +34,40 @@ namespace dma {
 
 static constexpr uint32_t PAGE_SIZE        = 0x1000;
 static constexpr size_t   HISTORY_MAX      = 600;       // ~5 min @ 2 Hz
-static constexpr size_t   LOG_MAX          = 256;
+static constexpr size_t   LOG_MAX          = 1024;      // generous - LeechCore verbose mode can spam
 static constexpr double   SAMPLE_INTERVAL  = 0.5;       // seconds per measurement window
+
+// LeechCore printf is a free C-style variadic callback with no context arg, so
+// we route it through a single mutex-protected pointer to the active Engine.
+// The app only ever has one Engine instance, so a single slot is sufficient.
+static std::mutex   g_lcCbMtx;
+static Engine*      g_lcCbEngine = nullptr;
+
+static int leechcorePrintfTrampoline(const char* fmt, ...) {
+    char buf[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) return 0;
+    if (n >= (int)sizeof(buf)) {
+        buf[sizeof(buf) - 1] = 0;
+        n = (int)sizeof(buf) - 1;
+    }
+    std::lock_guard<std::mutex> lk(g_lcCbMtx);
+    if (g_lcCbEngine) g_lcCbEngine->onLeechcorePrintf(buf);
+    return n;
+}
+
+static void registerLcCallback(Engine* e) {
+    std::lock_guard<std::mutex> lk(g_lcCbMtx);
+    g_lcCbEngine = e;
+}
+
+static void unregisterLcCallback(Engine* e) {
+    std::lock_guard<std::mutex> lk(g_lcCbMtx);
+    if (g_lcCbEngine == e) g_lcCbEngine = nullptr;
+}
 
 static std::string exeDir() {
 #if defined(_WIN32)
@@ -114,42 +147,140 @@ void Engine::appendLog(const std::string& s) {
     }
 }
 
+void Engine::onLeechcorePrintf(const char* chunk) {
+    // Called under g_lcCbMtx. Accumulate into m_lcLineBuf and emit a "[LC]"
+    // prefixed log line for each \n. Carriage returns are dropped.
+    std::lock_guard<std::mutex> lk(m_lcBufMtx);
+    for (const char* p = chunk; *p; ++p) {
+        char c = *p;
+        if (c == '\r') continue;
+        if (c == '\n') {
+            if (!m_lcLineBuf.empty()) {
+                appendLog(std::string("[LC] ") + m_lcLineBuf);
+                m_lcLineBuf.clear();
+            }
+            continue;
+        }
+        // Replace tabs with two spaces so log alignment survives ImGui rendering.
+        if (c == '\t') { m_lcLineBuf.append("  "); continue; }
+        m_lcLineBuf.push_back(c);
+    }
+}
+
+void Engine::flushLcLineBuffer() {
+    std::lock_guard<std::mutex> lk(m_lcBufMtx);
+    if (!m_lcLineBuf.empty()) {
+        appendLog(std::string("[LC] ") + m_lcLineBuf);
+        m_lcLineBuf.clear();
+    }
+}
+
+void Engine::logFpgaOptions(const char* prefix) {
+    if (!m_lc) return;
+    struct Opt { const char* name; uint64_t id; const char* fmt; };
+    static const Opt OPTS[] = {
+        { "CORE_VERSION_MAJOR",       LC_OPT_CORE_VERSION_MAJOR,       "%llu"  },
+        { "CORE_VERSION_MINOR",       LC_OPT_CORE_VERSION_MINOR,       "%llu"  },
+        { "CORE_VERSION_REVISION",    LC_OPT_CORE_VERSION_REVISION,    "%llu"  },
+        { "CORE_ADDR_MAX",            LC_OPT_CORE_ADDR_MAX,            "0x%llX"},
+        { "CORE_VOLATILE",            LC_OPT_CORE_VOLATILE,            "%llu"  },
+        { "CORE_READONLY",            LC_OPT_CORE_READONLY,            "%llu"  },
+        { "FPGA_PROBE_MAXPAGES",      LC_OPT_FPGA_PROBE_MAXPAGES,      "%llu"  },
+        { "FPGA_MAX_SIZE_RX",         LC_OPT_FPGA_MAX_SIZE_RX,         "%llu"  },
+        { "FPGA_MAX_SIZE_TX",         LC_OPT_FPGA_MAX_SIZE_TX,         "%llu"  },
+        { "FPGA_DELAY_PROBE_READ",    LC_OPT_FPGA_DELAY_PROBE_READ,    "%llu us"},
+        { "FPGA_DELAY_PROBE_WRITE",   LC_OPT_FPGA_DELAY_PROBE_WRITE,   "%llu us"},
+        { "FPGA_DELAY_WRITE",         LC_OPT_FPGA_DELAY_WRITE,         "%llu us"},
+        { "FPGA_DELAY_READ",          LC_OPT_FPGA_DELAY_READ,          "%llu us"},
+        { "FPGA_RETRY_ON_ERROR",      LC_OPT_FPGA_RETRY_ON_ERROR,      "%llu"  },
+        { "FPGA_DEVICE_ID",           LC_OPT_FPGA_DEVICE_ID,           "0x%04llX (BDF)"},
+        { "FPGA_FPGA_ID",             LC_OPT_FPGA_FPGA_ID,             "0x%llX"},
+        { "FPGA_VERSION_MAJOR",       LC_OPT_FPGA_VERSION_MAJOR,       "%llu"  },
+        { "FPGA_VERSION_MINOR",       LC_OPT_FPGA_VERSION_MINOR,       "%llu"  },
+        { "FPGA_ALGO_TINY",           LC_OPT_FPGA_ALGO_TINY,           "%llu"  },
+        { "FPGA_ALGO_SYNCHRONOUS",    LC_OPT_FPGA_ALGO_SYNCHRONOUS,    "%llu"  },
+    };
+    for (const auto& o : OPTS) {
+        QWORD v = 0;
+        if (LcGetOption(m_lc, o.id, &v)) {
+            char val[64]; std::snprintf(val, sizeof(val), o.fmt, (unsigned long long)v);
+            char line[160]; std::snprintf(line, sizeof(line), "%s  %-24s = %s", prefix, o.name, val);
+            appendLog(line);
+        } else {
+            char line[160]; std::snprintf(line, sizeof(line), "%s  %-24s = <unavailable>", prefix, o.name);
+            appendLog(line);
+        }
+    }
+}
+
 bool Engine::connect(std::string& errOut) {
     if (m_lc) return true;
 
+    appendLog("Connecting to FPGA (verbose logging enabled)...");
+
     LC_CONFIG cfg = {};
-    cfg.dwVersion        = LC_CONFIG_VERSION;
-    cfg.dwPrintfVerbosity = LC_CONFIG_PRINTF_ENABLED;
+    cfg.dwVersion         = LC_CONFIG_VERSION;
+    // Crank verbosity all the way up so init failures (DTB, link probing,
+    // TLP errors, firmware mismatches) land in the log. The custom printf
+    // callback below redirects all of this into the in-app log file.
+    cfg.dwPrintfVerbosity = LC_CONFIG_PRINTF_ENABLED
+                          | LC_CONFIG_PRINTF_V
+                          | LC_CONFIG_PRINTF_VV
+                          | LC_CONFIG_PRINTF_VVV;
+    cfg.pfn_printf_opt    = &leechcorePrintfTrampoline;
     std::strncpy(cfg.szDevice, "fpga", sizeof(cfg.szDevice) - 1);
+
+    registerLcCallback(this);
 
     PLC_CONFIG_ERRORINFO pErrInfo = nullptr;
     HANDLE hLC = LcCreateEx(&cfg, &pErrInfo);
+    flushLcLineBuffer();
+
+    // The user-facing message returned in the error info struct - present on
+    // both failure and "success with warnings" (e.g. user input requested).
+    auto narrowUserText = [](PLC_CONFIG_ERRORINFO ei) -> std::string {
+        if (!ei || ei->dwVersion != LC_CONFIG_ERRORINFO_VERSION || !ei->cwszUserText) return {};
+        std::string msg;
+        msg.reserve(ei->cwszUserText);
+        for (uint32_t i = 0; i < ei->cwszUserText && ei->wszUserText[i]; ++i) {
+            uint16_t c = (uint16_t)ei->wszUserText[i];
+            if (c == '\r') continue;
+            if (c == '\n') { msg.push_back(' '); continue; }
+            msg.push_back((c < 0x80) ? (char)c : '?');
+        }
+        return msg;
+    };
+
     if (!hLC) {
-        if (pErrInfo && pErrInfo->dwVersion == LC_CONFIG_ERRORINFO_VERSION && pErrInfo->cwszUserText) {
-            // wszUserText is UTF-16. Most LeechCore error strings are ASCII,
-            // so do a permissive narrow copy that keeps the low byte and
-            // substitutes '?' for anything outside ASCII.
-            std::string msg;
-            msg.reserve(pErrInfo->cwszUserText);
-            for (uint32_t i = 0; i < pErrInfo->cwszUserText && pErrInfo->wszUserText[i]; ++i) {
-                uint16_t c = (uint16_t)pErrInfo->wszUserText[i];
-                msg.push_back((c < 0x80) ? (char)c : '?');
-            }
-            errOut = msg.empty() ? "LcCreate failed" : msg;
-        } else {
-            errOut = "LcCreate failed - no FPGA device detected";
+        std::string userMsg = narrowUserText(pErrInfo);
+        if (userMsg.empty()) userMsg = "LcCreate failed - no FPGA device detected";
+        appendLog(std::string("LcCreateEx FAILED: ") + userMsg);
+        if (pErrInfo && pErrInfo->fUserInputRequest) {
+            appendLog("  (LeechCore is requesting interactive user input; not supported here)");
         }
         if (pErrInfo) LcMemFree(pErrInfo);
-        m_info.errorMessage = errOut;
+        errOut              = userMsg;
+        m_info.errorMessage = userMsg;
         m_info.connected    = false;
+        unregisterLcCallback(this);
         return false;
     }
-    if (pErrInfo) LcMemFree(pErrInfo);
+    if (pErrInfo) {
+        std::string warn = narrowUserText(pErrInfo);
+        if (!warn.empty()) appendLog(std::string("LcCreateEx warning: ") + warn);
+        LcMemFree(pErrInfo);
+    }
 
     m_lc                = hLC;
     m_info              = {};
     m_info.connected    = true;
     m_info.deviceString = cfg.szDevice;
+
+    // Keep verbose flags hot for the lifetime of the session so subsequent
+    // read failures, TLP errors and re-probes also surface in the log.
+    LcSetOption(hLC, LC_OPT_CORE_PRINTF_ENABLE,   1);
+    LcSetOption(hLC, LC_OPT_CORE_VERBOSE,         1);
+    LcSetOption(hLC, LC_OPT_CORE_VERBOSE_EXTRA,   1);
 
     QWORD v = 0;
     if (LcGetOption(hLC, LC_OPT_FPGA_DEVICE_ID,     &v)) m_info.deviceId     = (uint16_t)v;
@@ -171,6 +302,10 @@ bool Engine::connect(std::string& errOut) {
         m_info.versionMajor, m_info.versionMinor,
         m_info.maxSizeRx, m_info.maxSizeTx);
     appendLog(hdr);
+
+    appendLog("FPGA options after connect:");
+    logFpgaOptions("  ");
+    flushLcLineBuffer();
     return true;
 }
 
@@ -180,8 +315,102 @@ void Engine::disconnect() {
     if (m_lc) {
         LcClose(m_lc);
         m_lc = nullptr;
+        flushLcLineBuffer();
     }
+    unregisterLcCallback(this);
     m_info.connected = false;
+}
+
+void Engine::runDiagnostics() {
+    if (!m_lc) {
+        appendLog("Diagnostics: not connected to FPGA");
+        return;
+    }
+    appendLog("==== FPGA / PCIeLeech firmware diagnostics ====");
+
+    // 1) Full FPGA / core option dump.
+    appendLog("Option dump:");
+    logFpgaOptions("  ");
+
+    // 2) PCIe config space (legacy 0x100 bytes). Dump first 64 bytes as hex
+    //    so we can eyeball vendor/device, command/status, BARs and the PCIe
+    //    capability pointer at offset 0x34.
+    {
+        PBYTE  pb = nullptr;
+        DWORD  cb = 0;
+        if (LcCommand(m_lc, LC_CMD_FPGA_PCIECFGSPACE, 0, nullptr, &pb, &cb) && pb && cb >= 0x40) {
+            char line[160];
+            uint16_t vendor = (uint16_t)(pb[0] | (pb[1] << 8));
+            uint16_t devid  = (uint16_t)(pb[2] | (pb[3] << 8));
+            uint16_t cmd    = (uint16_t)(pb[4] | (pb[5] << 8));
+            uint16_t stat   = (uint16_t)(pb[6] | (pb[7] << 8));
+            std::snprintf(line, sizeof(line),
+                "PCIe cfg: vendor=0x%04X device=0x%04X cmd=0x%04X status=0x%04X (mem-en=%u bus-master=%u)",
+                vendor, devid, cmd, stat, (cmd >> 1) & 1, (cmd >> 2) & 1);
+            appendLog(line);
+
+            for (DWORD off = 0; off < 0x40; off += 16) {
+                int n = std::snprintf(line, sizeof(line), "  cfg[0x%02X]:", off);
+                for (DWORD i = 0; i < 16 && (off + i) < cb; ++i) {
+                    n += std::snprintf(line + n, sizeof(line) - n, " %02X", pb[off + i]);
+                }
+                appendLog(line);
+            }
+            LcMemFree(pb);
+        } else {
+            appendLog("PCIe cfg: <LC_CMD_FPGA_PCIECFGSPACE unavailable>");
+            if (pb) LcMemFree(pb);
+        }
+    }
+
+    // 3) Sample reads at a spread of low physical addresses. A healthy
+    //    firmware should return data; a faulty one tends to return zeros or
+    //    fail outright. We log the first 4 bytes as a fingerprint.
+    appendLog("Sample reads:");
+    static const uint64_t probeAddrs[] = {
+        0x0, 0x10000, 0x100000, 0x1000000, 0x10000000ULL
+    };
+    for (uint64_t addr : probeAddrs) {
+        uint8_t buf[16] = {};
+        BOOL ok = LcRead(m_lc, addr, sizeof(buf), buf);
+        char line[160];
+        std::snprintf(line, sizeof(line),
+            "  @ 0x%010llX  %s  %02X %02X %02X %02X %02X %02X %02X %02X",
+            (unsigned long long)addr, ok ? "OK    " : "FAILED",
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]);
+        appendLog(line);
+    }
+
+    // 4) Call statistics so we can see how many reads have completed and
+    //    roughly how long the FPGA round-trip takes.
+    {
+        PBYTE  pb = nullptr;
+        DWORD  cb = 0;
+        if (LcCommand(m_lc, LC_CMD_STATISTICS_GET, 0, nullptr, &pb, &cb)
+            && pb && cb >= sizeof(LC_STATISTICS)) {
+            PLC_STATISTICS s = (PLC_STATISTICS)pb;
+            char line[200];
+            std::snprintf(line, sizeof(line), "Call statistics (freq=%llu Hz):", (unsigned long long)s->qwFreq);
+            appendLog(line);
+            for (int i = 0; i <= LC_STATISTICS_ID_MAX; ++i) {
+                double sec = (s->qwFreq > 0) ? (double)s->Call[i].tm / (double)s->qwFreq : 0.0;
+                std::snprintf(line, sizeof(line),
+                    "  %-18s  calls=%llu  total=%.3fs  avg=%.1f us",
+                    LC_STATISTICS_NAME[i],
+                    (unsigned long long)s->Call[i].c,
+                    sec,
+                    (s->Call[i].c > 0) ? (sec * 1e6 / (double)s->Call[i].c) : 0.0);
+                appendLog(line);
+            }
+            LcMemFree(pb);
+        } else {
+            appendLog("Statistics: <LC_CMD_STATISTICS_GET unavailable>");
+            if (pb) LcMemFree(pb);
+        }
+    }
+
+    flushLcLineBuffer();
+    appendLog("==== diagnostics complete ====");
 }
 
 void Engine::startTest(const TestConfig& cfg) {

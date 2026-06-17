@@ -76,9 +76,21 @@ public:
 
     TestSnapshot snapshot();
 
+    // Probe the FPGA link and dump everything we can read (config space, link
+    // registers, PCIe cfg regs, sample reads, call statistics) into the log.
+    // Safe to call from the UI thread - synchronous, fast.
+    void runDiagnostics();
+
+    // Called from the LeechCore printf callback (one printf chunk per call).
+    // Public so a free-function trampoline in dma.cpp can reach it; not part
+    // of the public Engine contract.
+    void onLeechcorePrintf(const char* chunk);
+
 private:
     void testThread(TestConfig cfg);
     void appendLog(const std::string& s);
+    void flushLcLineBuffer();
+    void logFpgaOptions(const char* prefix);
 
     void*                       m_lc       = nullptr;  // HANDLE from LcCreate
     DeviceInfo                  m_info;
@@ -91,6 +103,12 @@ private:
 
     std::mutex                  m_logMtx;
     FILE*                       m_logFile  = nullptr;
+
+    // Line-assembly buffer for the LeechCore printf hook. LeechCore emits
+    // partial chunks (e.g. "[CORE]\t" then the message then "\n"); we buffer
+    // until newline so each log entry corresponds to one printf line.
+    std::mutex                  m_lcBufMtx;
+    std::string                 m_lcLineBuf;
 };
 
 } // namespace dma

@@ -95,6 +95,17 @@ static void drawConnectionPanel(dma::Engine& eng) {
     if (ImGui::Button("Disconnect", ImVec2(180, 26))) {
         eng.disconnect();
     }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(eng.isTesting());
+    if (ImGui::Button("Run Diagnostics", ImVec2(180, 26))) {
+        eng.runDiagnostics();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Dump PCIe config space, FPGA options, sample reads and\n"
+                          "LeechCore call statistics into the log - useful when\n"
+                          "the firmware is misbehaving but the link is up.");
+    }
 }
 
 static void drawConfigPanel(dma::Engine& eng) {

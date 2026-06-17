@@ -107,6 +107,33 @@ A log file `dma-speed-test.log` is written next to the binary with
 UTC-stamped lines for every connect, session start, and per-test
 summary.
 
+### Debugging faulty firmware
+
+LeechCore's own verbose output (`DEVICE: FPGA: …`, `FPGA: TINY PCIe
+TLP algorithm auto-selected!`, init errors, per-read TLP failures) is
+captured and routed into the in-app **Log** panel and `dma-speed-test.log`
+with a `[LC]` prefix. Verbosity is maxed out (`PRINTF_V | VV | VVV`
+during init, `CORE_VERBOSE` + `CORE_VERBOSE_EXTRA` after connect), so
+faulty PCILeech firmware that fails to bring up the link, mis-reports
+its FPGA ID, or returns garbled TLPs leaves a full trail behind.
+
+Once the device is connected, the **Run Diagnostics** button (next to
+**Disconnect**) does a one-shot dump into the log:
+
+- every readable `LC_OPT_CORE_*` / `LC_OPT_FPGA_*` option (max
+  RX/TX size, probe delays, retry-on-error, ALGO_TINY / ALGO_SYNC,
+  FPGA ID, firmware version, …),
+- PCIe config space header (vendor / device / command / status,
+  decoded mem-enable & bus-master bits) plus a hex dump of the first
+  64 bytes,
+- sample `LcRead` calls at five low physical addresses with OK / FAILED
+  and the first 8 bytes of each,
+- LeechCore call statistics (number of calls, total time, average µs
+  per `LcRead` / `LcReadScatter` / `LcWrite` / …).
+
+Useful when a board enumerates and the link is up but reads come back
+zeroed or intermittent.
+
 ### Speed reference
 
 Pick your board from the **Device** dropdown in the config panel — the
