@@ -5,6 +5,9 @@ A cross-platform throughput tester for FPGA-based DMA devices
 [LeechCore](https://github.com/ufrisk/LeechCore)). Built with C++17,
 Dear ImGui, GLFW, and OpenGL3.
 
+<img width="1918" height="1077" alt="image" src="https://github.com/user-attachments/assets/88b634e2-0ae4-419b-94c9-3f5df0d4517c" />
+
+
 Source-only repository — **no binaries are committed**. Releases are
 produced by GitHub Actions directly from the tagged commit, so anyone
 can verify the provenance of a download.
