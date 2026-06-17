@@ -140,6 +140,39 @@ selected device, so per-board tuning is one slider, not two numbers.
 
 ---
 
+## Update check
+
+On startup the app makes **one HTTPS request** to the public GitHub
+Releases API for this repository:
+
+```
+GET https://api.github.com/repos/affectioned/dma-speed-test/releases/latest
+```
+
+The response's `tag_name` is compared against the version embedded at
+build time. If a newer release exists, a banner appears in the GUI with
+an **Open release page** button. That's it — the app does **not**:
+
+- download or install the new release automatically,
+- send any telemetry, identifiers, or test data,
+- track repeat visits.
+
+The only thing GitHub sees is the request itself (your IP and a
+`User-Agent` of `dma-speed-test/<version>`). The request is made on a
+background thread, so the GUI never blocks on it; if the network is
+unreachable or `curl` isn't installed the check fails silently. Local
+builds without a tag (version reported as `dev` or a commit hash) skip
+the comparison entirely and never show the banner.
+
+Maintainers / forkers — redirect the check to a different repo at
+build time:
+
+```bash
+cmake -S . -B build -DDMA_SPEED_TEST_REPO=your-org/your-fork
+```
+
+---
+
 ## Pinned dependency
 
 MemProcFS **v5.17** (vmm 5.17.8). Override the version at configure time:
