@@ -27,19 +27,19 @@ jobs:
       - name: Stage release directory
         shell: pwsh
         run: |
-          cmake --install build --config Release --prefix dist/abbey-dma-test
+          cmake --install build --config Release --prefix dist/dma-speed-test
           Get-ChildItem -Recurse dist
 
       - name: Zip release
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/abbey-dma-test/* `
-                           -DestinationPath abbey-dma-test-windows-x64.zip -Force
+          Compress-Archive -Path dist/dma-speed-test/* `
+                           -DestinationPath dma-speed-test-windows-x64.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: abbey-dma-test-windows-x64
-          path: abbey-dma-test-windows-x64.zip
+          name: dma-speed-test-windows-x64
+          path: dma-speed-test-windows-x64.zip
           if-no-files-found: error
 
   linux:
@@ -64,17 +64,17 @@ jobs:
 
       - name: Stage release directory
         run: |
-          cmake --install build --config Release --prefix dist/abbey-dma-test
-          ls -la dist/abbey-dma-test
+          cmake --install build --config Release --prefix dist/dma-speed-test
+          ls -la dist/dma-speed-test
 
       - name: Tar release
         run: |
-          tar -czf abbey-dma-test-linux-x64.tar.gz -C dist abbey-dma-test
+          tar -czf dma-speed-test-linux-x64.tar.gz -C dist dma-speed-test
 
       - uses: actions/upload-artifact@v4
         with:
-          name: abbey-dma-test-linux-x64
-          path: abbey-dma-test-linux-x64.tar.gz
+          name: dma-speed-test-linux-x64
+          path: dma-speed-test-linux-x64.tar.gz
           if-no-files-found: error
 
   release:
@@ -100,5 +100,5 @@ jobs:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            artifacts/abbey-dma-test-windows-x64/abbey-dma-test-windows-x64.zip
-            artifacts/abbey-dma-test-linux-x64/abbey-dma-test-linux-x64.tar.gz
+            artifacts/dma-speed-test-windows-x64/dma-speed-test-windows-x64.zip
+            artifacts/dma-speed-test-linux-x64/dma-speed-test-linux-x64.tar.gz

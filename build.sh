@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Abbey DMA Test - Linux build script (Debian / Ubuntu)
+# DMA Speed Test - Linux build script (Debian / Ubuntu)
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -15,11 +15,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
 # Make the built binary executable from the repo root, with .so files alongside.
-cp -f build/abbey-dma-test ./abbey-dma-test
+cp -f build/dma-speed-test ./dma-speed-test
 cp -f build/leechcore.so ./leechcore.so 2>/dev/null || true
 cp -f build/leechcore_ft601_driver_linux.so ./leechcore_ft601_driver_linux.so 2>/dev/null || true
 
 echo
-echo "Build OK. Run with:  ./abbey-dma-test"
+echo "Build OK. Run with:  ./dma-speed-test"
 echo "  - The FPGA USB device needs to be accessible (udev rule or run as root)."
-echo "  - Log file is written to abbey-dma-test.log next to the binary."
+echo "  - Log file is written to dma-speed-test.log next to the binary."

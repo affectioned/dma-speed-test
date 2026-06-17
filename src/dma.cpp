@@ -78,10 +78,10 @@ static std::string utcStamp() {
 }
 
 Engine::Engine() {
-    std::string path = exeDir() + "abbey-dma-test.log";
+    std::string path = exeDir() + "dma-speed-test.log";
     m_logFile = std::fopen(path.c_str(), "ab");
     if (m_logFile) {
-        std::fprintf(m_logFile, "\n%s  --- abbey-dma-test session start ---\n", utcStamp().c_str());
+        std::fprintf(m_logFile, "\n%s  --- dma-speed-test session start ---\n", utcStamp().c_str());
         std::fflush(m_logFile);
     }
 }

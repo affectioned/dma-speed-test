@@ -3,8 +3,8 @@ build/
 out/
 
 # Built binaries (produced by build.bat / build.sh / CI)
-/abbey-dma-test
-/abbey-dma-test.exe
+/dma-speed-test
+/dma-speed-test.exe
 
 # MemProcFS runtime libs (downloaded by CMake or copied from build output)
 /leechcore.dll
@@ -15,8 +15,8 @@ out/
 /vcruntime140.dll
 
 # Runtime state
-abbey-dma-test.log
-abbey-dma-test.ini
+dma-speed-test.log
+dma-speed-test.ini
 imgui.ini
 
 # IDE / editor

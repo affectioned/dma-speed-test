@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)  # file(ARCHIVE_EXTRACT)
-project(abbey-dma-test LANGUAGES CXX)
+project(dma-speed-test LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,33 +73,33 @@ target_include_directories(imgui PUBLIC
 target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 
 # --- Application --------------------------------------------------------------
-add_executable(abbey-dma-test WIN32
+add_executable(dma-speed-test WIN32
     "${ROOT}/src/main.cpp"
     "${ROOT}/src/dma.cpp"
     "${ROOT}/src/gui.cpp")
 
-target_include_directories(abbey-dma-test PRIVATE
+target_include_directories(dma-speed-test PRIVATE
     "${ROOT}/src"
     "${MEMPROCFS_DIR}")
 
-target_link_libraries(abbey-dma-test PRIVATE imgui)
+target_link_libraries(dma-speed-test PRIVATE imgui)
 
 if(WIN32)
-    target_compile_definitions(abbey-dma-test PRIVATE
+    target_compile_definitions(dma-speed-test PRIVATE
         NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
     if(MSVC)
-        target_link_options(abbey-dma-test PRIVATE
+        target_link_options(dma-speed-test PRIVATE
             "/SUBSYSTEM:WINDOWS" "/ENTRY:mainCRTStartup")
     endif()
-    target_link_libraries(abbey-dma-test PRIVATE "${MEMPROCFS_DIR}/leechcore.lib")
+    target_link_libraries(dma-speed-test PRIVATE "${MEMPROCFS_DIR}/leechcore.lib")
 else()
-    target_compile_definitions(abbey-dma-test PRIVATE LINUX)
-    target_compile_options(abbey-dma-test PRIVATE -Wno-write-strings)
-    set_target_properties(abbey-dma-test PROPERTIES
+    target_compile_definitions(dma-speed-test PRIVATE LINUX)
+    target_compile_options(dma-speed-test PRIVATE -Wno-write-strings)
+    set_target_properties(dma-speed-test PROPERTIES
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN")
-    target_link_directories(abbey-dma-test PRIVATE "${MEMPROCFS_DIR}")
-    target_link_libraries(abbey-dma-test PRIVATE
+    target_link_directories(dma-speed-test PRIVATE "${MEMPROCFS_DIR}")
+    target_link_libraries(dma-speed-test PRIVATE
         "-l:leechcore.so" ${CMAKE_DL_LIBS} pthread)
 endif()
 
@@ -108,27 +108,27 @@ if(WIN32)
     set(_runtime_dlls leechcore.dll FTD3XX.dll FTD3XXWU.dll vcruntime140.dll)
     foreach(_dll ${_runtime_dlls})
         if(EXISTS "${MEMPROCFS_DIR}/${_dll}")
-            add_custom_command(TARGET abbey-dma-test POST_BUILD
+            add_custom_command(TARGET dma-speed-test POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${MEMPROCFS_DIR}/${_dll}"
-                        "$<TARGET_FILE_DIR:abbey-dma-test>")
+                        "$<TARGET_FILE_DIR:dma-speed-test>")
         endif()
     endforeach()
 else()
     set(_runtime_sos leechcore.so leechcore_ft601_driver_linux.so)
     foreach(_so ${_runtime_sos})
         if(EXISTS "${MEMPROCFS_DIR}/${_so}")
-            add_custom_command(TARGET abbey-dma-test POST_BUILD
+            add_custom_command(TARGET dma-speed-test POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${MEMPROCFS_DIR}/${_so}"
-                        "$<TARGET_FILE_DIR:abbey-dma-test>/${_so}")
+                        "$<TARGET_FILE_DIR:dma-speed-test>/${_so}")
         endif()
     endforeach()
 endif()
 
 # --- Install target (used by CI to package release artifacts) -----------------
 include(GNUInstallDirs)
-install(TARGETS abbey-dma-test RUNTIME DESTINATION .)
+install(TARGETS dma-speed-test RUNTIME DESTINATION .)
 if(WIN32)
     foreach(_dll ${_runtime_dlls})
         if(EXISTS "${MEMPROCFS_DIR}/${_dll}")
@@ -142,4 +142,4 @@ else()
         endif()
     endforeach()
 endif()
-install(FILES "${ROOT}/README.txt" DESTINATION .)
+install(FILES "${ROOT}/README.md" DESTINATION .)

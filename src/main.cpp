@@ -1,4 +1,4 @@
-// Abbey DMA Test - C++ / Dear ImGui (GLFW + OpenGL3, cross-platform)
+// DMA Speed Test - C++ / Dear ImGui (GLFW + OpenGL3, cross-platform)
 
 #include "imgui.h"
 #include "backends/imgui_impl_glfw.h"
@@ -54,7 +54,7 @@ int main(int, char**) {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 
-    GLFWwindow* window = glfwCreateWindow(1100, 820, "Abbey DMA Test", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1100, 820, "DMA Speed Test", nullptr, nullptr);
     if (!window) { glfwTerminate(); return 1; }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
@@ -64,7 +64,7 @@ int main(int, char**) {
     ImGuiIO& io = ImGui::GetIO(); (void)io;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
-    static std::string iniPath = exeDirPath() + "abbey-dma-test.ini";
+    static std::string iniPath = exeDirPath() + "dma-speed-test.ini";
     io.IniFilename = iniPath.c_str();
 
     ImGui::StyleColorsDark();
