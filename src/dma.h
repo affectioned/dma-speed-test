@@ -26,16 +26,37 @@ struct DeviceInfo {
     std::string errorMessage;
 };
 
+// Best-effort identification of the physical DMA card from LeechCore's
+// FPGA-ID profile index. A single profile (e.g. "ScreamerM2") can be
+// packaged as several marketing names, so this is a hint - manual override
+// is provided in the UI when the user knows their exact board.
+struct DeviceProfileMatch {
+    std::string profile;       // LeechCore canonical profile name
+    std::string name;          // user-facing best guess (may list aliases)
+    double      expectedMBs    = 190.0;
+    std::string notes;         // caveats / alternative boards that match
+    bool        recognised     = false;
+};
+
+DeviceProfileMatch detectProfile(const DeviceInfo& info);
+
 struct LiveSample {
     double   tSec;        // seconds since test start
     double   mbps;        // instantaneous MB/s for this window
     uint32_t failedPages; // page reads that failed in this window
 };
 
+enum class TestMode {
+    Scatter    = 0,  // LcReadScatter with N 4 KiB pages per call (random small-page throughput)
+    LargeBlock = 1,  // single LcRead per call with one large contiguous buffer (Lone-style throughput)
+};
+
 struct TestConfig {
-    uint32_t pagesPerBatch    = 0x400;  // scatter pages per call (0x1000 each = 4 MiB / batch)
+    TestMode mode             = TestMode::LargeBlock;
+    uint32_t pagesPerBatch    = 0x400;          // scatter mode: pages per LcReadScatter call
+    uint32_t blockSizeBytes   = 16 * 1024 * 1024; // large-block mode: bytes per LcRead call
     uint64_t physBaseAddr     = 0x10000;
-    uint64_t physRangeBytes   = 0x40000000ULL; // 1 GiB random window by default
+    uint64_t physRangeBytes   = 0x40000000ULL; // 1 GiB window by default
     uint32_t durationSeconds  = 60;
     double   expectedMBs      = 190.0;  // device's rated speed (used for verdict + drop-out)
     double   dropoutPercent   = 60.0;   // window MB/s below this % of expected => drop-out

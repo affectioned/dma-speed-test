@@ -110,6 +110,57 @@ static std::string utcStamp() {
 #endif
 }
 
+DeviceProfileMatch detectProfile(const DeviceInfo& info) {
+    // FPGA_ID is an index into LeechCore's PERFORMANCE_PROFILES table; see
+    // ufrisk/LeechCore device_fpga.c. Several physical boards (CaptainDMA,
+    // LeetDMA, etc.) ship the same profile, so we surface the LeechCore
+    // canonical name plus an aliases note.
+    struct Entry {
+        uint64_t    id;
+        const char* profile;
+        const char* name;
+        double      mbs;
+        const char* notes;
+    };
+    static const Entry TABLE[] = {
+        { 0x00, "SP605 / FT601",       "SP605 / FT601",                   150.0, "Xilinx SP605 development board" },
+        { 0x01, "PCIeScreamer R1",     "PCIeScreamer R1",                 100.0, "Legacy revision - known unstable link" },
+        { 0x02, "AC701 / FT601",       "AC701 / FT601",                   190.0, "" },
+        { 0x03, "PCIeScreamer R2",     "PCIeScreamer R2",                 130.0, "" },
+        { 0x04, "ScreamerM2",          "ScreamerM2 (M.2 class)",          190.0, "Also matches CaptainDMA M2 / LeetDMA and other M.2 boards using this profile" },
+        { 0x05, "NeTV2 RawUDP",        "NeTV2 (UDP transport)",            30.0, "Network DMA - throughput depends on link, not PCIe rating" },
+        { 0x09, "Enigma X1",           "Enigma X1",                       200.0, "" },
+        { 0x0A, "Enigma X1 (ext)",     "Enigma X1 (extended)",            200.0, "Newer Enigma X1 firmware revision" },
+        { 0x0B, "ScreamerM2x4",        "ScreamerM2 x4 / 75T-class",       200.0, "Also matches CaptainDMA 75T and other 4-lane M.2 boards" },
+        { 0x0C, "PCIeSquirrel",        "PCIeSquirrel",                    150.0, "" },
+        { 0x0D, "Device #13N",         "75T-class (default algo)",        200.0, "Generic 75T-family profile" },
+        { 0x0E, "Device #14T",         "75T-class (tiny algo)",           190.0, "Tiny-algorithm 75T variant" },
+        { 0x0F, "Device #15N",         "100T-class (default algo)",       220.0, "Generic 100T-family profile" },
+        { 0x10, "Device #16T",         "100T-class (tiny algo)",          220.0, "Tiny-algorithm 100T variant" },
+    };
+    for (const auto& e : TABLE) {
+        if (e.id == info.fpgaId) {
+            DeviceProfileMatch m;
+            m.profile     = e.profile;
+            m.name        = e.name;
+            m.expectedMBs = e.mbs;
+            m.notes       = e.notes;
+            m.recognised  = true;
+            return m;
+        }
+    }
+    DeviceProfileMatch m;
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "Unknown FPGA profile (id=0x%llX)",
+                  (unsigned long long)info.fpgaId);
+    m.profile     = buf;
+    m.name        = "Unknown";
+    m.expectedMBs = 190.0;
+    m.notes       = "Use \"Manual override\" to pick the closest matching device.";
+    m.recognised  = false;
+    return m;
+}
+
 Engine::Engine() {
     std::string path = exeDir() + "dma-speed-test.log";
     m_logFile = std::fopen(path.c_str(), "ab");
@@ -437,62 +488,119 @@ TestSnapshot Engine::snapshot() {
 
 void Engine::testThread(TestConfig cfg) {
     using clock = std::chrono::steady_clock;
-    const uint32_t pages = std::max<uint32_t>(1, cfg.pagesPerBatch);
+
+    const uint64_t base = cfg.physBaseAddr & ~(uint64_t)(PAGE_SIZE - 1);
 
     PPMEM_SCATTER ppMEMs = nullptr;
-    if (!LcAllocScatter1(pages, &ppMEMs)) {
-        appendLog("LcAllocScatter1 failed");
-        m_running.store(false);
-        std::lock_guard<std::mutex> lk(m_mtx);
-        m_state.running = false;
-        return;
+    std::vector<uint8_t> blockBuf;
+    uint32_t pages     = 0;
+    uint32_t blockSize = 0;
+
+    if (cfg.mode == TestMode::Scatter) {
+        pages = std::max<uint32_t>(1, cfg.pagesPerBatch);
+        if (!LcAllocScatter1(pages, &ppMEMs)) {
+            appendLog("LcAllocScatter1 failed");
+            m_running.store(false);
+            std::lock_guard<std::mutex> lk(m_mtx);
+            m_state.running = false;
+            return;
+        }
+    } else {
+        // Round block size down to a page boundary; DMA reads are naturally page-aligned.
+        blockSize = std::max<uint32_t>(PAGE_SIZE, cfg.blockSizeBytes) & ~(PAGE_SIZE - 1);
+        try {
+            blockBuf.assign(blockSize, 0);
+        } catch (...) {
+            char msg[96];
+            std::snprintf(msg, sizeof(msg),
+                "Failed to allocate %u KiB large-block buffer", blockSize / 1024);
+            appendLog(msg);
+            m_running.store(false);
+            std::lock_guard<std::mutex> lk(m_mtx);
+            m_state.running = false;
+            return;
+        }
     }
 
     std::mt19937_64 rng((uint64_t)clock::now().time_since_epoch().count());
-    const uint64_t base   = cfg.physBaseAddr & ~(uint64_t)(PAGE_SIZE - 1);
-    const uint64_t range  = std::max<uint64_t>(cfg.physRangeBytes, (uint64_t)pages * PAGE_SIZE);
+    const uint64_t unitBytes  = (cfg.mode == TestMode::Scatter)
+                                    ? (uint64_t)pages * PAGE_SIZE
+                                    : (uint64_t)blockSize;
+    const uint64_t range      = std::max<uint64_t>(cfg.physRangeBytes, unitBytes);
     const uint64_t pageBudget = range / PAGE_SIZE;
+    const uint64_t blockBudget = (blockSize > 0)
+                                    ? std::max<uint64_t>(1, range / blockSize)
+                                    : 0;
 
     auto tStart = clock::now();
     auto tWindow = tStart;
     uint64_t windowBytes = 0;
     uint32_t windowFails = 0;
+    uint64_t seqCursor   = 0;
 
     const double dropoutMBs = cfg.expectedMBs * (cfg.dropoutPercent / 100.0);
     {
         char buf[256];
-        std::snprintf(buf, sizeof(buf),
-            "Test started: device=%s expected=%.0f MB/s drop<%.0f MB/s (%.0f%%)  "
-            "%u pages/batch (%u KiB), range 0x%llX..+0x%llX, %us",
-            cfg.deviceName.c_str(), cfg.expectedMBs, dropoutMBs, cfg.dropoutPercent,
-            pages, pages * PAGE_SIZE / 1024,
-            (unsigned long long)base, (unsigned long long)range,
-            cfg.durationSeconds);
+        if (cfg.mode == TestMode::Scatter) {
+            std::snprintf(buf, sizeof(buf),
+                "Test started [scatter]: device=%s expected=%.0f MB/s drop<%.0f MB/s (%.0f%%)  "
+                "%u pages/batch (%u KiB), range 0x%llX..+0x%llX, %us",
+                cfg.deviceName.c_str(), cfg.expectedMBs, dropoutMBs, cfg.dropoutPercent,
+                pages, pages * PAGE_SIZE / 1024,
+                (unsigned long long)base, (unsigned long long)range,
+                cfg.durationSeconds);
+        } else {
+            std::snprintf(buf, sizeof(buf),
+                "Test started [large-block]: device=%s expected=%.0f MB/s drop<%.0f MB/s (%.0f%%)  "
+                "%u KiB / read, range 0x%llX..+0x%llX, %us",
+                cfg.deviceName.c_str(), cfg.expectedMBs, dropoutMBs, cfg.dropoutPercent,
+                blockSize / 1024,
+                (unsigned long long)base, (unsigned long long)range,
+                cfg.durationSeconds);
+        }
         appendLog(buf);
     }
 
     while (!m_stopReq.load()) {
-        // assign addresses
-        uint64_t cursor = (cfg.randomize)
-            ? base + (rng() % pageBudget) * PAGE_SIZE
-            : base;
-        for (uint32_t i = 0; i < pages; ++i) {
-            if (cfg.randomize) {
-                ppMEMs[i]->qwA = base + (rng() % pageBudget) * PAGE_SIZE;
-            } else {
-                ppMEMs[i]->qwA = cursor + (uint64_t)i * PAGE_SIZE;
+        if (cfg.mode == TestMode::Scatter) {
+            uint64_t cursor = (cfg.randomize)
+                ? base + (rng() % pageBudget) * PAGE_SIZE
+                : base;
+            for (uint32_t i = 0; i < pages; ++i) {
+                if (cfg.randomize) {
+                    ppMEMs[i]->qwA = base + (rng() % pageBudget) * PAGE_SIZE;
+                } else {
+                    ppMEMs[i]->qwA = cursor + (uint64_t)i * PAGE_SIZE;
+                }
+                ppMEMs[i]->f = FALSE;
             }
-            ppMEMs[i]->f = FALSE;
-        }
 
-        LcReadScatter(m_lc, pages, ppMEMs);
+            LcReadScatter(m_lc, pages, ppMEMs);
 
-        uint32_t ok = 0, fail = 0;
-        for (uint32_t i = 0; i < pages; ++i) {
-            if (ppMEMs[i]->f) ++ok; else ++fail;
+            uint32_t ok = 0, fail = 0;
+            for (uint32_t i = 0; i < pages; ++i) {
+                if (ppMEMs[i]->f) ++ok; else ++fail;
+            }
+            windowBytes += (uint64_t)ok * PAGE_SIZE;
+            windowFails += fail;
+        } else {
+            uint64_t addr;
+            if (cfg.randomize) {
+                addr = base + (rng() % blockBudget) * blockSize;
+            } else {
+                addr = base + seqCursor;
+                seqCursor += blockSize;
+                if (seqCursor + blockSize > range) seqCursor = 0;
+            }
+            BOOL ok = LcRead(m_lc, addr, blockSize, blockBuf.data());
+            if (ok) {
+                windowBytes += blockSize;
+            } else {
+                // Express failures in 4 KiB-page units so the existing
+                // pagesFailed counter stays consistent across both modes.
+                windowFails += blockSize / PAGE_SIZE;
+            }
         }
-        windowBytes += (uint64_t)ok * PAGE_SIZE;
-        windowFails += fail;
 
         auto now = clock::now();
         double elapsedSec = std::chrono::duration<double>(now - tStart).count();
@@ -526,7 +634,7 @@ void Engine::testThread(TestConfig cfg) {
         if (cfg.durationSeconds > 0 && elapsedSec >= (double)cfg.durationSeconds) break;
     }
 
-    LcMemFree(ppMEMs);
+    if (ppMEMs) LcMemFree(ppMEMs);
 
     char buf[200];
     double avg, peak, mn;

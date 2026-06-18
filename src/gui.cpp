@@ -41,8 +41,9 @@ static constexpr int DEVICE_COUNT = (int)(sizeof(DEVICES) / sizeof(DEVICES[0]));
 
 static dma::TestConfig g_cfg;
 static std::string     g_lastError;
-static int             g_deviceIdx   = 7;     // default: CaptainDMA 4.1th (190 MB/s)
-static float           g_customMBs   = 190.0f;
+static int             g_deviceIdx       = 7;     // default: CaptainDMA 4.1th (190 MB/s)
+static float           g_customMBs       = 190.0f;
+static bool            g_manualOverride  = false; // false => auto-detect from FPGA_ID when connected
 
 // Threshold buckets are relative to the device's expected throughput.
 struct VerdictBucket { double pctMin; ImVec4 color; const char* label; };
@@ -111,27 +112,67 @@ static void drawConnectionPanel(dma::Engine& eng) {
 static void drawConfigPanel(dma::Engine& eng) {
     ImGui::SeparatorText("Test Configuration");
 
-    // --- Device selector ---
-    if (ImGui::BeginCombo("Device", DEVICES[g_deviceIdx].name)) {
-        for (int i = 0; i < DEVICE_COUNT; ++i) {
-            bool sel = (i == g_deviceIdx);
-            if (ImGui::Selectable(DEVICES[i].name, sel)) g_deviceIdx = i;
-            if (sel) ImGui::SetItemDefaultFocus();
+    // --- Auto-detect / manual override ---
+    const bool useAuto = !g_manualOverride && eng.isConnected();
+    if (eng.isConnected()) {
+        if (useAuto) {
+            auto det = dma::detectProfile(eng.info());
+            ImGui::TextUnformatted("Detected:");
+            ImGui::SameLine();
+            ImVec4 col = det.recognised
+                ? ImVec4(0.45f, 0.90f, 0.55f, 1.0f)
+                : ImVec4(0.95f, 0.80f, 0.40f, 1.0f);
+            ImGui::TextColored(col, "%s", det.name.c_str());
+            ImGui::TextDisabled("LeechCore profile: %s  (fpga_id=0x%llX, fw %u.%u)",
+                                det.profile.c_str(),
+                                (unsigned long long)eng.info().fpgaId,
+                                eng.info().versionMajor, eng.info().versionMinor);
+            if (!det.notes.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
+                ImGui::TextWrapped("%s", det.notes.c_str());
+                ImGui::PopStyleColor();
+            }
+            ImGui::TextDisabled("Expected: %.0f MB/s", det.expectedMBs);
+            g_cfg.expectedMBs = det.expectedMBs;
+            g_cfg.deviceName  = det.name;
+        } else {
+            ImGui::TextDisabled("Auto-detect overridden - pick the device manually below.");
         }
-        ImGui::EndCombo();
+    } else {
+        ImGui::TextDisabled("(Not connected - device will be auto-detected on connect.");
+        ImGui::TextDisabled(" Use the dropdown below to preview expected throughput.)");
     }
 
-    const DeviceProfile& dev = DEVICES[g_deviceIdx];
-    const bool isCustom = (dev.expectedMBs == 0.0);
-    if (isCustom) {
-        ImGui::SliderFloat("Expected (MB/s)", &g_customMBs, 50.0f, 2000.0f, "%.0f");
-        g_cfg.expectedMBs = (double)g_customMBs;
-        g_cfg.deviceName  = "Custom";
-    } else {
-        g_cfg.expectedMBs = dev.expectedMBs;
-        g_cfg.deviceName  = dev.name;
-        ImGui::TextDisabled("Rated: %.0f MB/s   %s   %s",
-                            dev.expectedMBs, dev.connection, dev.pcie);
+    ImGui::Checkbox("Manual override", &g_manualOverride);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Bypass FPGA-ID detection and pick the device by name.\n"
+                          "Useful when multiple boards share the same LeechCore profile,\n"
+                          "or when the detected expected MB/s doesn't match your board.");
+    }
+
+    // --- Manual dropdown (active when not connected OR override is on) ---
+    if (!useAuto) {
+        if (ImGui::BeginCombo("Device", DEVICES[g_deviceIdx].name)) {
+            for (int i = 0; i < DEVICE_COUNT; ++i) {
+                bool sel = (i == g_deviceIdx);
+                if (ImGui::Selectable(DEVICES[i].name, sel)) g_deviceIdx = i;
+                if (sel) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+
+        const DeviceProfile& dev = DEVICES[g_deviceIdx];
+        const bool isCustom = (dev.expectedMBs == 0.0);
+        if (isCustom) {
+            ImGui::SliderFloat("Expected (MB/s)", &g_customMBs, 50.0f, 2000.0f, "%.0f");
+            g_cfg.expectedMBs = (double)g_customMBs;
+            g_cfg.deviceName  = "Custom";
+        } else {
+            g_cfg.expectedMBs = dev.expectedMBs;
+            g_cfg.deviceName  = dev.name;
+            ImGui::TextDisabled("Rated: %.0f MB/s   %s   %s",
+                                dev.expectedMBs, dev.connection, dev.pcie);
+        }
     }
 
     ImGui::Spacing();
@@ -140,12 +181,38 @@ static void drawConfigPanel(dma::Engine& eng) {
     ImGui::SliderInt("Duration (s)", &duration, 5, 600);
     g_cfg.durationSeconds = (uint32_t)duration;
 
-    int pages = (int)g_cfg.pagesPerBatch;
-    if (ImGui::SliderInt("Pages / batch", &pages, 1, 4096)) {
-        g_cfg.pagesPerBatch = (uint32_t)std::max(1, pages);
+    static const char* kModeNames[] = {
+        "Scatter (random 4 KiB pages)",
+        "Large block (single LcRead per call - matches Lone's throughput test)",
+    };
+    int modeIdx = (int)g_cfg.mode;
+    if (ImGui::Combo("Test mode", &modeIdx, kModeNames, IM_ARRAYSIZE(kModeNames))) {
+        g_cfg.mode = (dma::TestMode)modeIdx;
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("(%u KiB / batch)", g_cfg.pagesPerBatch * 4);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Scatter:     LcReadScatter with N 4 KiB pages per call.\n"
+            "             Measures small-page / random-access throughput.\n"
+            "Large block: single LcRead per call with one big contiguous buffer.\n"
+            "             Measures burst throughput - directly comparable to\n"
+            "             Lone's DMA Test Tool throughput result.");
+    }
+
+    if (g_cfg.mode == dma::TestMode::Scatter) {
+        int pages = (int)g_cfg.pagesPerBatch;
+        if (ImGui::SliderInt("Pages / batch", &pages, 1, 4096)) {
+            g_cfg.pagesPerBatch = (uint32_t)std::max(1, pages);
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%u KiB / batch)", g_cfg.pagesPerBatch * 4);
+    } else {
+        int blockKiB = (int)(g_cfg.blockSizeBytes / 1024);
+        if (ImGui::SliderInt("Block size (KiB)", &blockKiB, 4, 65536)) {
+            g_cfg.blockSizeBytes = (uint32_t)std::max(4, blockKiB) * 1024u;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%.1f MiB / read)", g_cfg.blockSizeBytes / (1024.0 * 1024.0));
+    }
 
     float dropoutPct = (float)g_cfg.dropoutPercent;
     ImGui::SliderFloat("Drop-out threshold (% of expected)", &dropoutPct, 10.0f, 95.0f, "%.0f%%");
