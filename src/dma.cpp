@@ -34,7 +34,8 @@ namespace dma {
 
 static constexpr uint32_t PAGE_SIZE        = 0x1000;
 static constexpr size_t   HISTORY_MAX      = 600;       // ~5 min @ 2 Hz
-static constexpr size_t   LOG_MAX          = 1024;      // generous - LeechCore verbose mode can spam
+static constexpr size_t   LOG_MAX          = 1024;      // in-memory ring (LeechCore verbose can spam)
+static constexpr size_t   LOG_FILE_MAX     = 32 * 1024 * 1024;  // rotate to .1 when exceeded
 static constexpr double   SAMPLE_INTERVAL  = 0.5;       // seconds per measurement window
 
 // LeechCore printf is a free C-style variadic callback with no context arg, so
@@ -165,8 +166,20 @@ Engine::Engine() {
     std::string path = exeDir() + "dma-speed-test.log";
     m_logFile = std::fopen(path.c_str(), "ab");
     if (m_logFile) {
-        std::fprintf(m_logFile, "\n%s  --- dma-speed-test session start ---\n", utcStamp().c_str());
-        std::fflush(m_logFile);
+        // Pick up the on-disk size so a session started against an already-
+        // large file rotates immediately instead of growing further. "ab"
+        // leaves the position at EOF, so ftell == current size.
+        long sz   = std::ftell(m_logFile);
+        m_logBytes = (sz > 0) ? (size_t)sz : 0;
+        if (m_logBytes >= LOG_FILE_MAX) {
+            rotateLogFileLocked();
+        }
+        if (m_logFile) {
+            int n = std::fprintf(m_logFile, "\n%s  --- dma-speed-test session start ---\n",
+                                 utcStamp().c_str());
+            std::fflush(m_logFile);
+            if (n > 0) m_logBytes += (size_t)n;
+        }
     }
 }
 
@@ -193,8 +206,35 @@ void Engine::appendLog(const std::string& s) {
     }
     std::lock_guard<std::mutex> flk(m_logMtx);
     if (m_logFile) {
-        std::fprintf(m_logFile, "%s\n", stamped.c_str());
+        int n = std::fprintf(m_logFile, "%s\n", stamped.c_str());
         std::fflush(m_logFile);
+        if (n > 0) m_logBytes += (size_t)n;
+        if (m_logBytes >= LOG_FILE_MAX) {
+            rotateLogFileLocked();
+        }
+    }
+}
+
+// Close the current log, move it to .1 (replacing any previous .1), reopen
+// fresh. Caller must hold m_logMtx.
+void Engine::rotateLogFileLocked() {
+    if (!m_logFile) return;
+    std::fclose(m_logFile);
+    m_logFile = nullptr;
+
+    std::string path   = exeDir() + "dma-speed-test.log";
+    std::string backup = path + ".1";
+    std::remove(backup.c_str());
+    std::rename(path.c_str(), backup.c_str());
+
+    m_logFile  = std::fopen(path.c_str(), "ab");
+    m_logBytes = 0;
+    if (m_logFile) {
+        int n = std::fprintf(m_logFile,
+            "%s  --- log rotated; previous file at dma-speed-test.log.1 ---\n",
+            utcStamp().c_str());
+        std::fflush(m_logFile);
+        if (n > 0) m_logBytes += (size_t)n;
     }
 }
 
@@ -267,17 +307,20 @@ void Engine::logFpgaOptions(const char* prefix) {
 bool Engine::connect(std::string& errOut) {
     if (m_lc) return true;
 
-    appendLog("Connecting to FPGA (verbose logging enabled)...");
+    appendLog(m_verbose
+        ? "Connecting to FPGA (verbose firmware logging enabled - log will be noisy)..."
+        : "Connecting to FPGA...");
 
     LC_CONFIG cfg = {};
     cfg.dwVersion         = LC_CONFIG_VERSION;
-    // Crank verbosity all the way up so init failures (DTB, link probing,
-    // TLP errors, firmware mismatches) land in the log. The custom printf
-    // callback below redirects all of this into the in-app log file.
+    // Default: V + VV so init failures (DTB, link probing, firmware mismatches)
+    // and high-level errors still land in the log. VVV is the per-TLP RX/TX
+    // trace - it can emit MB/s of log spam during a sustained read test, so
+    // it's gated behind setVerbose(true).
     cfg.dwPrintfVerbosity = LC_CONFIG_PRINTF_ENABLED
                           | LC_CONFIG_PRINTF_V
                           | LC_CONFIG_PRINTF_VV
-                          | LC_CONFIG_PRINTF_VVV;
+                          | (m_verbose ? LC_CONFIG_PRINTF_VVV : 0);
     cfg.pfn_printf_opt    = &leechcorePrintfTrampoline;
     std::strncpy(cfg.szDevice, "fpga", sizeof(cfg.szDevice) - 1);
 
@@ -328,10 +371,12 @@ bool Engine::connect(std::string& errOut) {
     m_info.deviceString = cfg.szDevice;
 
     // Keep verbose flags hot for the lifetime of the session so subsequent
-    // read failures, TLP errors and re-probes also surface in the log.
+    // read failures and re-probes also surface in the log. VERBOSE_EXTRA is
+    // the equivalent of PRINTF_VVV (per-TLP trace) - kept off unless the user
+    // opted into verbose firmware logging.
     LcSetOption(hLC, LC_OPT_CORE_PRINTF_ENABLE,   1);
     LcSetOption(hLC, LC_OPT_CORE_VERBOSE,         1);
-    LcSetOption(hLC, LC_OPT_CORE_VERBOSE_EXTRA,   1);
+    LcSetOption(hLC, LC_OPT_CORE_VERBOSE_EXTRA,   m_verbose ? 1 : 0);
 
     QWORD v = 0;
     if (LcGetOption(hLC, LC_OPT_FPGA_DEVICE_ID,     &v)) m_info.deviceId     = (uint16_t)v;

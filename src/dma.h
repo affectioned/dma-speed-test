@@ -52,7 +52,7 @@ enum class TestMode {
 };
 
 struct TestConfig {
-    TestMode mode             = TestMode::LargeBlock;
+    TestMode mode             = TestMode::Scatter;
     uint32_t pagesPerBatch    = 0x400;          // scatter mode: pages per LcReadScatter call
     uint32_t blockSizeBytes   = 16 * 1024 * 1024; // large-block mode: bytes per LcRead call
     uint64_t physBaseAddr     = 0x10000;
@@ -89,6 +89,13 @@ public:
     void disconnect();
     bool isConnected() const { return m_lc != nullptr; }
 
+    // Controls whether LeechCore's VVV / VERBOSE_EXTRA per-TLP trace is enabled.
+    // Off by default - that trace can write MB/s to the log file. Applies on
+    // the next connect() call; flipping this while connected has no effect
+    // until you reconnect.
+    void setVerbose(bool v) { m_verbose = v; }
+    bool isVerbose() const  { return m_verbose; }
+
     const DeviceInfo& info() const { return m_info; }
 
     void startTest(const TestConfig& cfg);
@@ -112,6 +119,7 @@ private:
     void appendLog(const std::string& s);
     void flushLcLineBuffer();
     void logFpgaOptions(const char* prefix);
+    void rotateLogFileLocked();   // caller must hold m_logMtx
 
     void*                       m_lc       = nullptr;  // HANDLE from LcCreate
     DeviceInfo                  m_info;
@@ -124,6 +132,8 @@ private:
 
     std::mutex                  m_logMtx;
     FILE*                       m_logFile  = nullptr;
+    size_t                      m_logBytes = 0;       // bytes in current log file
+    bool                        m_verbose  = false;   // gate LC_CONFIG_PRINTF_VVV
 
     // Line-assembly buffer for the LeechCore printf hook. LeechCore emits
     // partial chunks (e.g. "[CORE]\t" then the message then "\n"); we buffer

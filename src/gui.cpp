@@ -44,6 +44,7 @@ static std::string     g_lastError;
 static int             g_deviceIdx       = 7;     // default: CaptainDMA 4.1th (190 MB/s)
 static float           g_customMBs       = 190.0f;
 static bool            g_manualOverride  = false; // false => auto-detect from FPGA_ID when connected
+static bool            g_verboseLogging  = false; // gate LeechCore VVV per-TLP trace
 
 // Threshold buckets are relative to the device's expected throughput.
 struct VerdictBucket { double pctMin; ImVec4 color; const char* label; };
@@ -71,8 +72,25 @@ static void drawConnectionPanel(dma::Engine& eng) {
         if (!g_lastError.empty()) {
             ImGui::TextWrapped("Last error: %s", g_lastError.c_str());
         }
+        if (ImGui::Checkbox("Verbose firmware logging", &g_verboseLogging)) {
+            eng.setVerbose(g_verboseLogging);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                "Enable LeechCore's per-TLP RX/TX trace (PRINTF_VVV).\n"
+                "Useful for diagnosing firmware issues, but can write\n"
+                "megabytes per second to dma-speed-test.log during tests.\n"
+                "Connect / reconnect for the change to take effect.");
+        }
+        if (g_verboseLogging) {
+            ImGui::TextColored(ImVec4(0.98f, 0.75f, 0.30f, 1.0f),
+                "WARNING: verbose logging degrades the speed test.");
+            ImGui::TextColored(ImVec4(0.98f, 0.75f, 0.30f, 1.0f),
+                "Use for debugging only - turn off for accurate results.");
+        }
         if (ImGui::Button("Connect to FPGA", ImVec2(180, 30))) {
             g_lastError.clear();
+            eng.setVerbose(g_verboseLogging);
             if (!eng.connect(g_lastError) && g_lastError.empty()) {
                 g_lastError = "Unknown error";
             }
@@ -93,6 +111,20 @@ static void drawConnectionPanel(dma::Engine& eng) {
                 info.algoSync ? "sync" : "async");
 
     ImGui::Spacing();
+    if (ImGui::Checkbox("Verbose firmware logging", &g_verboseLogging)) {
+        eng.setVerbose(g_verboseLogging);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "LeechCore PRINTF_VVV per-TLP trace.\n"
+            "Applies on the next connect - reconnect to change.");
+    }
+    if (g_verboseLogging) {
+        ImGui::TextColored(ImVec4(0.98f, 0.75f, 0.30f, 1.0f),
+            "WARNING: verbose logging degrades the speed test.");
+        ImGui::TextColored(ImVec4(0.98f, 0.75f, 0.30f, 1.0f),
+            "Use for debugging only - turn off for accurate results.");
+    }
     if (ImGui::Button("Disconnect", ImVec2(180, 26))) {
         eng.disconnect();
     }
