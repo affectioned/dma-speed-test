@@ -32,7 +32,41 @@ can verify the provenance of a download.
 
 ---
 
-## Get a pre-built binary
+## Contents
+
+- [What it does](#what-it-does)
+- [Quick start](#quick-start)
+- [Build from source](#build-from-source)
+- [Using the app](#using-the-app)
+  - [Connecting](#connecting)
+  - [Device auto-detect](#device-auto-detect)
+  - [Test modes](#test-modes)
+  - [Reading the results](#reading-the-results)
+- [Logging and diagnostics](#logging-and-diagnostics)
+- [Update check](#update-check)
+- [Pinned dependency](#pinned-dependency)
+- [Project layout](#project-layout)
+- [License](#license)
+
+---
+
+## What it does
+
+Drives a connected PCILeech-class FPGA over USB3 (FT601) and measures
+sustained read throughput, then judges the result against the rated
+speed of your specific board. Two measurement modes are available:
+
+- **Scatter** — random 4 KiB pages via `LcReadScatter`, for small-page
+  / random-access throughput. The default.
+- **Large block** — one big contiguous `LcRead` per call, directly
+  comparable to Lone's DMA Test Tool throughput number.
+
+Live MB/s, peak / average / min, drop-out count, a rolling history
+plot, and per-test summary lines in `dma-speed-test.log`.
+
+---
+
+## Quick start
 
 Grab the latest archive from the
 [**Releases**](../../releases) page:
@@ -100,35 +134,115 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 ---
 
-## Usage
+## Using the app
 
-1. Click **Connect to FPGA** to open the device.
-2. Set duration, pages per batch, and the drop-out threshold.
-3. Click **Start Test**.
+### Connecting
+
+Click **Connect to FPGA**. On success the connection panel shows:
+
+- PCIe bus/device/function address
+- FPGA ID (the LeechCore performance-profile index)
+- Firmware major.minor
+- Max RX/TX TLP size
+- Active algorithm (`tiny` / `default`, `sync` / `async`)
+
+If the link doesn't come up, see [Logging and diagnostics](#logging-and-diagnostics).
+
+### Device auto-detect
+
+Once connected, the FPGA ID is mapped to a known LeechCore profile
+and the rated MB/s for that board is filled in automatically. Some
+profiles are shared across several physical boards (e.g. `ScreamerM2`
+also matches CaptainDMA M2 and LeetDMA) — the UI surfaces the
+canonical profile name plus a note listing the common aliases.
+
+If auto-detect picks the wrong board (or the FPGA ID is unknown),
+tick **Manual override** and choose from the dropdown:
+
+| Device              | Connection     | Rated MB/s | PCIe            |
+| ------------------- | -------------- | ---------: | --------------- |
+| ZDMA                | Thunderbolt 3  |       1000 | gen2 x4         |
+| GBOX                | Thunderbolt 3  |        220 | gen2 x1–x4      |
+| CaptainDMA M2 100T  | USB-C          |        220 | gen2 x1         |
+| CaptainDMA 100T     | USB-C          |        220 | gen2 x1         |
+| CaptainDMA 75T      | USB-C          |        200 | gen2 x1         |
+| Enigma X1           | USB-C          |        200 | gen2 x1         |
+| CaptainDMA M2       | USB-C          |        190 | gen2 x1–x4      |
+| CaptainDMA 4.1th    | USB-C          |        190 | gen2 x1         |
+| LeetDMA             | USB-C          |        190 | gen2 x1         |
+| AC701/FT601         | USB3           |        190 | gen2 x4         |
+| Custom…             | —              |   user-set | —               |
+
+### Test modes
+
+| Mode            | API call          | What it measures                                                |
+| --------------- | ----------------- | --------------------------------------------------------------- |
+| **Scatter**     | `LcReadScatter`   | N × 4 KiB pages per call — random small-page throughput.        |
+| **Large block** | `LcRead`          | One contiguous buffer per call — burst throughput (Lone-style). |
+
+Knobs:
+
+- **Duration (s)** — 5 to 600.
+- **Pages / batch** (scatter) — 1 to 4096, default 1024 (= 4 MiB / call).
+- **Block size (KiB)** (large block) — 4 to 65536, default 16 MiB.
+- **Drop-out threshold (% of expected)** — a window below this counts
+  as a drop-out. Defaults to 60% so per-board tuning is one slider,
+  not two MB/s numbers.
+- **Randomize physical addresses** — pick fresh random offsets within
+  the configured window each call (on by default).
+- **Base phys addr / Range (bytes)** — physical-address window to
+  read from. Defaults to `0x10000`+1 GiB.
+
+### Reading the results
+
+The current MB/s number is colored by verdict bucket (percentage of
+the selected device's rated MB/s):
+
+| % of rated   | Verdict | What it means                                            |
+| ------------ | ------- | -------------------------------------------------------- |
+| `≥100%`      | GREAT   | At or above spec.                                        |
+| `≥85%`       | GOOD    | Within normal tolerance.                                 |
+| `≥60%`       | OK      | Degraded — usable, worth investigating.                  |
+| `<60%`       | BAD     | Replace USB cable, try a different USB3 port or slot.    |
+
+The stats grid shows average, peak, min, drop-out count, total data
+read, pages OK / failed. Below it, a rolling MB/s history plot
+scales to ~120% of the rated speed so the rated line sits at roughly
+the visual 85% mark.
+
+---
+
+## Logging and diagnostics
 
 A log file `dma-speed-test.log` is written next to the binary with
 UTC-stamped lines for every connect, session start, and per-test
-summary.
+summary. The file is capped at **32 MiB** and rotated to `.1` when
+it fills.
 
-### Debugging faulty firmware
+### Verbose firmware logging
 
-LeechCore's own verbose output (`DEVICE: FPGA: …`, `FPGA: TINY PCIe
-TLP algorithm auto-selected!`, init errors, per-read TLP failures) is
-captured and routed into the in-app **Log** panel and `dma-speed-test.log`
-with a `[LC]` prefix. Verbosity is maxed out (`PRINTF_V | VV | VVV`
-during init, `CORE_VERBOSE` + `CORE_VERBOSE_EXTRA` after connect), so
-faulty PCILeech firmware that fails to bring up the link, mis-reports
-its FPGA ID, or returns garbled TLPs leaves a full trail behind.
+LeechCore's per-TLP printf trace (`PRINTF_VVV`, `CORE_VERBOSE_EXTRA`)
+is **off by default** because it can write megabytes per second to
+the log and noticeably skew throughput numbers. Toggle **Verbose
+firmware logging** in the connection panel to enable it, then
+reconnect. A warning banner appears while it's on.
 
-Once the device is connected, the **Run Diagnostics** button (next to
-**Disconnect**) does a one-shot dump into the log:
+When enabled, LeechCore's own output (`DEVICE: FPGA: …`, init errors,
+per-read TLP failures, etc.) is routed into the in-app **Log** panel
+and the log file with an `[LC]` prefix — useful when firmware fails
+to bring up the link, mis-reports its FPGA ID, or returns garbled
+TLPs.
 
-- every readable `LC_OPT_CORE_*` / `LC_OPT_FPGA_*` option (max
-  RX/TX size, probe delays, retry-on-error, ALGO_TINY / ALGO_SYNC,
-  FPGA ID, firmware version, …),
-- PCIe config space header (vendor / device / command / status,
-  decoded mem-enable & bus-master bits) plus a hex dump of the first
-  64 bytes,
+### Run Diagnostics
+
+Once connected, the **Run Diagnostics** button (next to **Disconnect**)
+does a one-shot dump into the log:
+
+- every readable `LC_OPT_CORE_*` / `LC_OPT_FPGA_*` option (max RX/TX
+  size, probe delays, retry-on-error, ALGO_TINY / ALGO_SYNC, FPGA ID,
+  firmware version, …),
+- PCIe config-space header (vendor / device / command / status, decoded
+  mem-enable & bus-master bits) plus a hex dump of the first 64 bytes,
 - sample `LcRead` calls at five low physical addresses with OK / FAILED
   and the first 8 bytes of each,
 - LeechCore call statistics (number of calls, total time, average µs
@@ -136,41 +250,6 @@ Once the device is connected, the **Run Diagnostics** button (next to
 
 Useful when a board enumerates and the link is up but reads come back
 zeroed or intermittent.
-
-### Speed reference
-
-Pick your board from the **Device** dropdown in the config panel — the
-test then judges throughput relative to that device's rated speed
-rather than against a fixed MB/s threshold (so a 1000 MB/s ZDMA and
-a 190 MB/s LeetDMA aren't held to the same bar).
-
-Supported devices and rated speeds (from PCILeech/MemProcFS):
-
-| Device              | Connection     | Rated   | PCIe            |
-| ------------------- | -------------- | ------- | --------------- |
-| ZDMA                | Thunderbolt 3  | 1000    | gen2 x4         |
-| GBOX                | Thunderbolt 3  |  220    | gen2 x1–x4      |
-| CaptainDMA M2 100T  | USB-C          |  220    | gen2 x1         |
-| CaptainDMA 100T     | USB-C          |  220    | gen2 x1         |
-| CaptainDMA 75T      | USB-C          |  200    | gen2 x1         |
-| Enigma X1           | USB-C          |  200    | gen2 x1         |
-| CaptainDMA M2       | USB-C          |  190    | gen2 x1–x4      |
-| CaptainDMA 4.1th    | USB-C          |  190    | gen2 x1         |
-| LeetDMA             | USB-C          |  190    | gen2 x1         |
-| AC701/FT601         | USB3           |  190    | gen2 x4         |
-| Custom…             | —              |  user-set | —             |
-
-Verdict buckets (percentage of the selected device's rated MB/s):
-
-| % of rated   | Verdict | What it means                                            |
-| ------------ | ------- | -------------------------------------------------------- |
-| `≥100%`      | great   | At or above spec.                                        |
-| `≥85%`       | good    | Within normal tolerance.                                 |
-| `≥60%`       | ok      | Degraded — usable, worth investigating.                  |
-| `<60%`       | bad     | Replace USB cable, try a different USB3 port or slot.    |
-
-The drop-out threshold (defaults to 60%) is also a percentage of the
-selected device, so per-board tuning is one slider, not two numbers.
 
 ---
 
@@ -223,13 +302,14 @@ cmake -S . -B build \
 ## Project layout
 
 ```
-src/                       application code
+src/
   main.cpp                 GLFW + OpenGL3 entry point
-  dma.{h,cpp}              LeechCore wrapper + benchmark thread
+  dma.{h,cpp}              LeechCore wrapper + benchmark thread + FPGA-ID detect
   gui.{h,cpp}              Dear ImGui interface
+  updater.{h,cpp}          background GitHub release check
 third_party/imgui/         vendored Dear ImGui (1.91.5)
 CMakeLists.txt             cross-platform build; downloads MemProcFS
-.github/workflows/build.yml  CI: build both platforms, draft release on tag
+.github/workflows/build.yml  CI: builds both platforms, publishes release on tag
 build.bat / build.sh       convenience wrappers around CMake
 ```
 
