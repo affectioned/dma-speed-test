@@ -1,5 +1,11 @@
 # DMA Speed Test
 
+> [!IMPORTANT]
+> **This project is archived and no longer maintained.**
+> It has been replaced by **[DMA Doctor](https://github.com/affectioned/dma-doctor)**: a single-file,
+> cross-platform (Windows + Linux) tester that also pinpoints *why* a card fails
+> (USB, driver, firmware, PCIe link, IOMMU) and runs latency / throughput / stress tests.
+
 A cross-platform throughput tester for FPGA-based DMA devices
 (FT601 USB3, via [MemProcFS](https://github.com/ufrisk/MemProcFS) /
 [LeechCore](https://github.com/ufrisk/LeechCore)). Built with C++17,
